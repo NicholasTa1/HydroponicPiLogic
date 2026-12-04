@@ -1,0 +1,1 @@
+python3 -c "from gpiozero import OutputDevice; import time; v = OutputDevice(10, active_high=True, initial_value=False); [(print(f'Cycle {i}: OPEN'), v.on(), time.sleep(2), v.off(), print(f'Cycle {i}: CLOSED'), time.sleep(2)) for i in range(1, 4)]"
