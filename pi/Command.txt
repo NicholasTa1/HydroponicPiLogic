@@ -1,0 +1,1 @@
+python3 -c "from gpiozero import OutputDevice; v = OutputDevice(10, active_high=True, initial_value=False); input('Press Enter to OPEN...'); v.on(); print('OPEN'); input('Press Enter to CLOSE...'); v.off(); print('CLOSED')"
