@@ -83,7 +83,7 @@ claims, and the dated entries below cannot be read at a glance.
 | CO2 / air temp / humidity | SCD41 | **Blocked** — first unit dead on arrival, awaiting replacement |
 | BLE transfer | — | **Working** — verified end to end with nRF Connect |
 | Fan | Same Sky CFM-A2SG | **Code ready, nothing wired** — needs 12V, a MOSFET or relay, and a shared ground |
-| Valve (solenoid) | NITRA via relay (`camera.py`) | **Unverified** — standalone script, never run from this side. Pin now agrees with config.py |
+| Valve (solenoid) | NITRA DVP-2DC3F-24D + DFR0457 MOSFET | **Unverified** — standalone script in `camera.py`. Parts are compatible; needs a flyback diode |
 
 Note the distinction between **not working** and **not yet tested**. The fan has never been
 driven and the Guardian has never produced a live reading, but neither is a software fault:
@@ -1005,3 +1005,58 @@ second will fail with the pin already in use. Nothing forces them to run togethe
 this is a collision waiting for whoever first runs the camera script alongside the control
 loop. Fixing it properly means one process owning the pin and the other reading the value from
 `hydro.db`, or merging the refill logic into `control.py` next to the fan — not decided here.
+
+## 2026-12-04 (solenoid hardware)
+Checked `camera.py`'s valve code against the parts actually chosen.
+
+**NITRA DVP-2DC3F-24D** (AutomationDirect, $53): 2-way 2-position **poppet, normally closed,
+spring return**; 3/8in FNPT, 0.118in orifice, **Cv 0.315**; **24 VDC ±10%, 10 W** (= 0.42 A);
+min response 16-40 ms; **Class F insulation, continuous duty**; 0 psi minimum operating
+pressure; media air/oil/inert gas/water/caustics; 18 mm DIN terminal; 10 million cycle life.
+
+**DFRobot DFR0457 "Gravity: MOSFET Power Controller"** — a MOSFET, *not* a relay: logic
+3.3-10 V DC, VIN 5-36 V DC, 0-20 A, DC only, Ton 20us / Toff 50us.
+
+- **The parts suit each other and the Pi.** 24 V sits inside VIN's 5-36 V, 0.42 A is nothing
+  against a 20 A rating, the coil is DC where the module is DC-only, and the Pi's 3.3 V is the
+  bottom of the logic range. Normally-closed is the right choice for an unattended water valve.
+
+### `RELAY_ACTIVE_HIGH = False` had the valve inverted
+The constant was set for an active-LOW relay board, but the DFR0457 is **active-HIGH**: its
+datasheet says a digital high turns the MOSFET on. With `active_high=False`, gpiozero inverts
+everything — `initial_value=False` drives the pin HIGH at startup, and `valve_relay.off()` in
+the `finally` drives it HIGH too.
+- **The valve would have been held OPEN whenever the code believed it shut**: from the moment
+  the script started, and after every refill completed. Changed to `True`.
+- Worth being plain that the code reads as correct either way; only the datasheet settles it.
+  Check it on the bench with `valve_relay.off()` and a multimeter before trusting any of it.
+
+### The 45s timeout is too long for this valve
+`MAX_REFILL_TIMEOUT_SEC = 45` was a hard cutoff "if the sensor falls off the tank wall", chosen
+before the valve was. At Cv 0.315, flow is `0.315 x sqrt(psi)` GPM into a 2.5 gal reservoir:
+
+| supply | flow | 45s timeout adds | of tank | 5s overfill |
+|---|---|---|---|---|
+| 10 psi | 1.00 GPM | 0.75 gal | 30% | 11 oz |
+| 40 psi | 1.99 GPM | 1.49 gal | 60% | 21 oz |
+| 60 psi | 2.44 GPM | 1.83 gal | 73% | 26 oz |
+
+At household pressure the "safety" cutoff lets in more than half the reservoir, which is not a
+safety limit. Sizing it to add about 0.5 gal gives 30s at 10 psi, 15s at 40, 12s at 60. **Left
+unchanged** — the right number depends on the supply pressure, which nobody has measured yet.
+
+### Open: no flyback diode
+A 10 W coil switched by a MOSFET produces a large reverse spike when it opens, and the DFR0457
+page does not claim a built-in flyback diode. Without one the MOSFET is the thing that fails,
+and it fails shorted — which means the valve stays open. Two fixes: a diode across the coil
+(cathode to +24 V), or an 18 mm DIN plug with built-in surge suppression. AutomationDirect's
+smaller DIN plugs in the same catalog carry a 47 V 2 W zener for exactly this (`SC10-LS24-3`
+and similar); the 18 mm Form A equivalent was not in the pages extracted, so the part number
+needs looking up rather than guessing.
+
+### Also open
+- **Grounds must be common.** The DFR0457 switches the low side, so its logic ground and the
+  24 V supply ground both have to meet the Pi's. Four faults on this build have been grounding.
+- **The boot window.** BCM 19 is a floating input until the script runs, so the module's input
+  is undriven for the whole boot. Worth confirming the DFR0457 pulls its input low rather than
+  letting it float, or adding a pulldown resistor — otherwise the valve may open during boot.

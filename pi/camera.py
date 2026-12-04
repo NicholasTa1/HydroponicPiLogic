@@ -50,8 +50,12 @@ CAMERA_INTERVAL_SEC = 15
 # ----------------------------------------
 SENSOR_PIN = 17               # BCM GPIO 17 = physical pin 11, SEN0204 'OUT' via a 12k/22k
                               # divider. Must match WATER_LEVEL_GPIO_PIN in config.py.
-VALVE_PIN = 19                # BCM GPIO 19 wired to 24 VAC relay for NITRA valve
-RELAY_ACTIVE_HIGH = False     # False for standard Active-LOW relay boards
+VALVE_PIN = 19                # BCM GPIO 19 = physical pin 35, to the DFR0457 signal input
+# TRUE for the DFRobot DFR0457 MOSFET module, whose datasheet says "give it a digital
+# high-level signal (3.3~10V), MOSFET turns on". This was False, for an active-LOW relay
+# board, which inverts every line below: the valve would have been held OPEN whenever the
+# code believed it closed, including at startup and after every refill finished.
+RELAY_ACTIVE_HIGH = True
 
 SENSOR_DEBOUNCE_SEC = 2.0     # Confirm LOW for 2s to ignore splashes
 OVERFILL_BUFFER_SEC = 5.0     # Extra fill after hitting 1 (set 0.0 for instant stop)
@@ -69,7 +73,13 @@ valve_relay = OutputDevice(VALVE_PIN, active_high=RELAY_ACTIVE_HIGH, initial_val
 last_refill_time = 0.0
 
 def check_and_refill_water():
-    """Checks SEN0204 sensor; opens NITRA valve when 0 (LOW) and stops when 1 (HIGH)."""
+    """Checks SEN0204 sensor; opens NITRA valve when 0 (LOW) and stops when 1 (HIGH).
+
+    Valve is a NITRA DVP-2DC3F-24D: 2-way normally-closed poppet, 24 VDC, 10 W (0.42 A),
+    Cv 0.315, 16-40 ms response, Class F continuous duty. Normally-closed matters — every
+    safe path here (initial_value, the finally below, the KeyboardInterrupt handler, and
+    gpiozero resetting the pin at exit) assumes de-energised means shut.
+    """
     global last_refill_time
 
     for _ in range(4):
