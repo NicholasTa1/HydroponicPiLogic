@@ -83,7 +83,7 @@ claims, and the dated entries below cannot be read at a glance.
 | CO2 / air temp / humidity | SCD41 | **Blocked** — first unit dead on arrival, awaiting replacement |
 | BLE transfer | — | **Working** — verified end to end with nRF Connect |
 | Fan | Same Sky CFM-A2SG | **Code ready, nothing wired** — needs 12V, a MOSFET or relay, and a shared ground |
-| Valve (solenoid) | NITRA DVP-2DC3F-24D + DFR0457 MOSFET | **Unverified** — standalone script in `camera.py`. Parts are compatible; needs a flyback diode |
+| Valve | NITRA via relay (`camera.py`) | **Unverified here** — separate script, and it disagrees with config.py about the level sensor's pin |
 
 Note the distinction between **not working** and **not yet tested**. The fan has never been
 driven and the Guardian has never produced a live reading, but neither is a software fault:
@@ -964,99 +964,21 @@ and it was not: that reasoning only covered a fetch that *fails*, and this one s
   the whole pH range rather than per pH unit, so it read exactly 2x high on a 2 pH spread.
 - Not yet run on the Pi -- the ADC half needs real hardware.
 
-## 2026-12-04
-- **Solenoid/valve control exists in exactly one place: `pi/camera.py`.** Nothing in `main.py`
-  or `control.py` drives a valve, and dosing is still out of scope there. The fan is the only
-  actuator the control loop touches. Recording this because "do we have solenoid control code"
-  was not answerable from the structure of the repo.
-- `check_and_refill_water()` drives a NITRA solenoid through an active-LOW relay on BCM 19:
-  debounce LOW for 2s, check a 5 min cooldown, open, wait for HIGH, overfill 5s, close, with a
-  45s hard timeout and a `finally` that closes the valve on any exception.
-
-### The two files were never on different pins
-`camera.py` said `SENSOR_PIN = 11` and `config.py` says `WATER_LEVEL_GPIO_PIN = 17`, which
-looked like a disagreement about which pin the SEN0204 is on. **BCM 17 is physical pin 11** —
-the wiring reference above records it as "GPIO 17 (pin 11)" — so both were almost certainly
-describing the same wire in different numbering schemes.
-- Settled as **BCM 17**, and `camera.py` now says so explicitly with the physical pin in the
-  comment. Two reasons for that direction rather than changing config.py: the level sensor was
-  verified working on BCM 17 (the 12k/22k divider entry), while the valve code has never been
-  run; and BCM 11 is physical pin 23, SPI0 SCLK, which would be an odd choice and would clash
-  if SPI were ever enabled.
-- If the wire really is on physical pin 23, this is wrong and both files need changing — but
-  then the working water-level readings would have to be explained some other way.
-
-### The pull-down is fixed, and it mattered more here
-`camera.py` used `InputDevice(SENSOR_PIN, pull_up=False)`, which selects a pull-**down**. That
-resistor sits across the external divider's lower leg and drags the HIGH level toward the Pi's
-2.31V threshold: the cause of the random HIGH/LOW that took a full session to find, recorded in
-the grounding reference above. `master_basin.py` has used `pull_up=None` since.
-- Now `InputDevice(SENSOR_PIN, pull_up=None, active_state=True)`. `active_state` is required
-  once the pin is floating, and True keeps `is_active` meaning HIGH, which is what the existing
-  `check_and_refill_water()` logic assumes.
-- **Why it is worse in this file than in the logger:** a false LOW on a full reservoir opens
-  the valve. It then waits for a HIGH that is physically already there but being pulled under
-  the threshold, so it runs to the 45s timeout plus the 5s overfill buffer, and repeats every
-  5 minutes. The logger merely recorded a wrong number.
-
-### Open: `camera.py` and `main.py` cannot both run
-Both now claim BCM 17, and a GPIO line can only be claimed by one process, so whichever starts
-second will fail with the pin already in use. Nothing forces them to run together today, but
-this is a collision waiting for whoever first runs the camera script alongside the control
-loop. Fixing it properly means one process owning the pin and the other reading the value from
-`hydro.db`, or merging the refill logic into `control.py` next to the fan — not decided here.
-
-## 2026-12-04 (solenoid hardware)
-Checked `camera.py`'s valve code against the parts actually chosen.
-
-**NITRA DVP-2DC3F-24D** (AutomationDirect, $53): 2-way 2-position **poppet, normally closed,
-spring return**; 3/8in FNPT, 0.118in orifice, **Cv 0.315**; **24 VDC ±10%, 10 W** (= 0.42 A);
-min response 16-40 ms; **Class F insulation, continuous duty**; 0 psi minimum operating
-pressure; media air/oil/inert gas/water/caustics; 18 mm DIN terminal; 10 million cycle life.
-
-**DFRobot DFR0457 "Gravity: MOSFET Power Controller"** — a MOSFET, *not* a relay: logic
-3.3-10 V DC, VIN 5-36 V DC, 0-20 A, DC only, Ton 20us / Toff 50us.
-
-- **The parts suit each other and the Pi.** 24 V sits inside VIN's 5-36 V, 0.42 A is nothing
-  against a 20 A rating, the coil is DC where the module is DC-only, and the Pi's 3.3 V is the
-  bottom of the logic range. Normally-closed is the right choice for an unattended water valve.
-
-### `RELAY_ACTIVE_HIGH = False` had the valve inverted
-The constant was set for an active-LOW relay board, but the DFR0457 is **active-HIGH**: its
-datasheet says a digital high turns the MOSFET on. With `active_high=False`, gpiozero inverts
-everything — `initial_value=False` drives the pin HIGH at startup, and `valve_relay.off()` in
-the `finally` drives it HIGH too.
-- **The valve would have been held OPEN whenever the code believed it shut**: from the moment
-  the script started, and after every refill completed. Changed to `True`.
-- Worth being plain that the code reads as correct either way; only the datasheet settles it.
-  Check it on the bench with `valve_relay.off()` and a multimeter before trusting any of it.
-
-### The 45s timeout is too long for this valve
-`MAX_REFILL_TIMEOUT_SEC = 45` was a hard cutoff "if the sensor falls off the tank wall", chosen
-before the valve was. At Cv 0.315, flow is `0.315 x sqrt(psi)` GPM into a 2.5 gal reservoir:
-
-| supply | flow | 45s timeout adds | of tank | 5s overfill |
-|---|---|---|---|---|
-| 10 psi | 1.00 GPM | 0.75 gal | 30% | 11 oz |
-| 40 psi | 1.99 GPM | 1.49 gal | 60% | 21 oz |
-| 60 psi | 2.44 GPM | 1.83 gal | 73% | 26 oz |
-
-At household pressure the "safety" cutoff lets in more than half the reservoir, which is not a
-safety limit. Sizing it to add about 0.5 gal gives 30s at 10 psi, 15s at 40, 12s at 60. **Left
-unchanged** — the right number depends on the supply pressure, which nobody has measured yet.
-
-### Open: no flyback diode
-A 10 W coil switched by a MOSFET produces a large reverse spike when it opens, and the DFR0457
-page does not claim a built-in flyback diode. Without one the MOSFET is the thing that fails,
-and it fails shorted — which means the valve stays open. Two fixes: a diode across the coil
-(cathode to +24 V), or an 18 mm DIN plug with built-in surge suppression. AutomationDirect's
-smaller DIN plugs in the same catalog carry a 47 V 2 W zener for exactly this (`SC10-LS24-3`
-and similar); the 18 mm Form A equivalent was not in the pages extracted, so the part number
-needs looking up rather than guessing.
-
-### Also open
-- **Grounds must be common.** The DFR0457 switches the low side, so its logic ground and the
-  24 V supply ground both have to meet the Pi's. Four faults on this build have been grounding.
-- **The boot window.** BCM 19 is a floating input until the script runs, so the module's input
-  is undriven for the whole boot. Worth confirming the DFR0457 pulls its input low rather than
-  letting it float, or adding a pulldown resistor — otherwise the valve may open during boot.
+## 2026-12-04 (solenoid changes reverted)
+- **Reverted `f0f261b` and `9b5057b`**, both of which touched only `camera.py`'s valve control.
+  Done at the user's request. `pi/camera.py` is now byte-identical to `27fb21b`, the version
+  Kaushik last committed; nothing of his was deleted and the camera/CV code was never involved.
+- Reverted with `git revert`, not a history rewrite, since both commits were already pushed.
+- The detailed findings live in those two reverted commits and in the entries they carried, so
+  nothing needs rediscovering. In short, three things are open again as a result:
+  1. `SENSOR_PIN = 11` in `camera.py` against `WATER_LEVEL_GPIO_PIN = 17` in `config.py`. BCM 17
+     is physical pin 11, so these are probably the same wire described two ways.
+  2. `InputDevice(SENSOR_PIN, pull_up=False)` selects a pull-down, which loads the external
+     divider — the cause of the random HIGH/LOW recorded in the grounding reference above.
+  3. `RELAY_ACTIVE_HIGH = False` against the DFR0457, which its datasheet describes as turning
+     on with a digital high. If that reading is right, the valve is open whenever the code
+     believes it shut.
+- Hardware facts that stand regardless, since they came from the datasheets rather than the
+  code: the NITRA DVP-2DC3F-24D is 24 **VDC**, 10 W (0.42 A), 2-way normally closed, Cv 0.315;
+  the DFRobot DFR0457 is a MOSFET rather than a relay, VIN 5-36 VDC, 0-20 A, logic 3.3-10 V,
+  DC only. The two parts suit each other and the Pi. Neither has been wired or tested.
