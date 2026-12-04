@@ -48,7 +48,8 @@ STRESS_RISE_LIMIT = 0.10      # flag if yellow/brown fraction rises by 0.10
 EXG_DROP_LIMIT = 0.03         # flag if mean green strength drops by this much
 CAMERA_INTERVAL_SEC = 15
 # ----------------------------------------
-SENSOR_PIN = 11               # BCM GPIO 11 wired to SEN0204 'OUT' (via 3.3V divider)
+SENSOR_PIN = 17               # BCM GPIO 17 = physical pin 11, SEN0204 'OUT' via a 12k/22k
+                              # divider. Must match WATER_LEVEL_GPIO_PIN in config.py.
 VALVE_PIN = 19                # BCM GPIO 19 wired to 24 VAC relay for NITRA valve
 RELAY_ACTIVE_HIGH = False     # False for standard Active-LOW relay boards
 
@@ -57,7 +58,13 @@ OVERFILL_BUFFER_SEC = 5.0     # Extra fill after hitting 1 (set 0.0 for instant 
 MAX_REFILL_TIMEOUT_SEC = 45.0 # Hard cutoff if sensor falls off the tank wall
 COOLDOWN_SEC = 300.0          # Minimum 5-minute wait between refills
 
-level_sensor = InputDevice(SENSOR_PIN, pull_up=False)
+# pull_up=None disables the internal pull resistor. pull_up=False selects a pull-DOWN,
+# which sits across the external divider's lower leg and drags the HIGH level toward the
+# Pi's 2.31V threshold -- the cause of the random HIGH/LOW this sensor showed for a whole
+# debugging session. It matters more here than when logging: a false LOW on a full
+# reservoir opens the valve, which then waits for a HIGH already present but being pulled
+# under the threshold, so it runs to MAX_REFILL_TIMEOUT_SEC every COOLDOWN_SEC.
+level_sensor = InputDevice(SENSOR_PIN, pull_up=None, active_state=True)
 valve_relay = OutputDevice(VALVE_PIN, active_high=RELAY_ACTIVE_HIGH, initial_value=False)
 last_refill_time = 0.0
 

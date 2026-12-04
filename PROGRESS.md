@@ -83,7 +83,7 @@ claims, and the dated entries below cannot be read at a glance.
 | CO2 / air temp / humidity | SCD41 | **Blocked** — first unit dead on arrival, awaiting replacement |
 | BLE transfer | — | **Working** — verified end to end with nRF Connect |
 | Fan | Same Sky CFM-A2SG | **Code ready, nothing wired** — needs 12V, a MOSFET or relay, and a shared ground |
-| Valve | NITRA via relay (`camera.py`) | **Unverified here** — separate script, and it disagrees with config.py about the level sensor's pin |
+| Valve (solenoid) | NITRA via relay (`camera.py`) | **Unverified** — standalone script, never run from this side. Pin now agrees with config.py |
 
 Note the distinction between **not working** and **not yet tested**. The fan has never been
 driven and the Guardian has never produced a live reading, but neither is a software fault:
@@ -963,3 +963,45 @@ and it was not: that reasoning only covered a fetch that *fails*, and this one s
 - Fixed a bug in that output before committing: the mV/pH figure was the voltage span across
   the whole pH range rather than per pH unit, so it read exactly 2x high on a 2 pH spread.
 - Not yet run on the Pi -- the ADC half needs real hardware.
+
+## 2026-12-04
+- **Solenoid/valve control exists in exactly one place: `pi/camera.py`.** Nothing in `main.py`
+  or `control.py` drives a valve, and dosing is still out of scope there. The fan is the only
+  actuator the control loop touches. Recording this because "do we have solenoid control code"
+  was not answerable from the structure of the repo.
+- `check_and_refill_water()` drives a NITRA solenoid through an active-LOW relay on BCM 19:
+  debounce LOW for 2s, check a 5 min cooldown, open, wait for HIGH, overfill 5s, close, with a
+  45s hard timeout and a `finally` that closes the valve on any exception.
+
+### The two files were never on different pins
+`camera.py` said `SENSOR_PIN = 11` and `config.py` says `WATER_LEVEL_GPIO_PIN = 17`, which
+looked like a disagreement about which pin the SEN0204 is on. **BCM 17 is physical pin 11** —
+the wiring reference above records it as "GPIO 17 (pin 11)" — so both were almost certainly
+describing the same wire in different numbering schemes.
+- Settled as **BCM 17**, and `camera.py` now says so explicitly with the physical pin in the
+  comment. Two reasons for that direction rather than changing config.py: the level sensor was
+  verified working on BCM 17 (the 12k/22k divider entry), while the valve code has never been
+  run; and BCM 11 is physical pin 23, SPI0 SCLK, which would be an odd choice and would clash
+  if SPI were ever enabled.
+- If the wire really is on physical pin 23, this is wrong and both files need changing — but
+  then the working water-level readings would have to be explained some other way.
+
+### The pull-down is fixed, and it mattered more here
+`camera.py` used `InputDevice(SENSOR_PIN, pull_up=False)`, which selects a pull-**down**. That
+resistor sits across the external divider's lower leg and drags the HIGH level toward the Pi's
+2.31V threshold: the cause of the random HIGH/LOW that took a full session to find, recorded in
+the grounding reference above. `master_basin.py` has used `pull_up=None` since.
+- Now `InputDevice(SENSOR_PIN, pull_up=None, active_state=True)`. `active_state` is required
+  once the pin is floating, and True keeps `is_active` meaning HIGH, which is what the existing
+  `check_and_refill_water()` logic assumes.
+- **Why it is worse in this file than in the logger:** a false LOW on a full reservoir opens
+  the valve. It then waits for a HIGH that is physically already there but being pulled under
+  the threshold, so it runs to the 45s timeout plus the 5s overfill buffer, and repeats every
+  5 minutes. The logger merely recorded a wrong number.
+
+### Open: `camera.py` and `main.py` cannot both run
+Both now claim BCM 17, and a GPIO line can only be claimed by one process, so whichever starts
+second will fail with the pin already in use. Nothing forces them to run together today, but
+this is a collision waiting for whoever first runs the camera script alongside the control
+loop. Fixing it properly means one process owning the pin and the other reading the value from
+`hydro.db`, or merging the refill logic into `control.py` next to the fan — not decided here.
