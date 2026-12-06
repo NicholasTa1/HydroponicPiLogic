@@ -982,3 +982,30 @@ and it was not: that reasoning only covered a fetch that *fails*, and this one s
   code: the NITRA DVP-2DC3F-24D is 24 **VDC**, 10 W (0.42 A), 2-way normally closed, Cv 0.315;
   the DFRobot DFR0457 is a MOSFET rather than a relay, VIN 5-36 VDC, 0-20 A, logic 3.3-10 V,
   DC only. The two parts suit each other and the Pi. Neither has been wired or tested.
+
+## 2026-12-06 (fan: single threshold)
+- **The fan now runs whenever the air reads 75 F or above, and stops below it.** Asked for
+  directly, replacing the 74/69 hysteresis band. `FAN_ON_TEMP_F = FAN_OFF_TEMP_F = 75.0`;
+  setting the two equal is what removes the band, since the controller tests `>=` against ON
+  and `<` against OFF, so every reading now falls into one or the other and nothing is held.
+- Changed the ON comparison from `>` to `>=` so that exactly 75.00 F turns the fan on, which
+  is what "75 or above" means. With a band that boundary used to hold instead.
+- **Expect switching at the 30s sample rate** when the air sits near 75 F. That is cheap for
+  this fan -- a sleeve bearing wears from running rather than from starting, and there is no
+  compressor to protect -- but the logs will look busy, and that is the loop working rather
+  than a fault.
+- Cooling now begins at roughly the temperature where lettuce bolts, tipburns and goes bitter,
+  rather than below it. That is the stated policy, noted here only so the reasoning is on
+  record if the crop shows heat stress later.
+- The 10-minute stale-reading failsafe is unchanged: no trusted temperature for
+  `FAN_STALE_READING_S` still runs the fan until a good reading returns.
+- Also widened the log message to 2 decimals. At 1 decimal an OFF at 74.99 F printed as
+  "75.0 F below 75 F", which reads like a bug.
+- Checked off-Pi: 74.99 F off, 75.00 F on, 75.01 F on, and the fan releases as soon as the
+  reading drops below 75 rather than holding down to a lower bound. Still never run on a Pi,
+  since the SCD41 that provides `temperature` remains dead on arrival.
+- **Open, unchanged by this:** the sensor is not in the fan's airstream, so nobody has
+  measured how far the fan can actually pull its reading down, or how long the lag is. With no
+  band, a large lag will show up as more switching rather than as a wider swing. If the fan
+  turns out to have little authority at that spot, it will simply run continuously above 75 F
+  -- which is the correct response to a chamber the fan cannot cool, not a tuning problem.

@@ -41,19 +41,21 @@ STUCK_READING_COUNT = 20    # identical readings in a row before calling a probe
 STUCK_VALUE_DECIMALS = 4    # spec §4: "identical value to 4 dp"
 
 # --- Fan feedback loop (bang-bang, per basin) ---
-# Lettuce wants 60-70 F air and starts bolting, tipburning and turning bitter above ~75 F, so
-# ON stays just under that: 74 F leaves a little margin before the crop is in the range that
-# ends it, while not chasing the fan for every degree.
+# One threshold, no hysteresis: the fan runs whenever the air reads 75 F or above and stops
+# below it. Setting the two equal is what disables the band -- the controller compares with
+# >= against ON and < against OFF, so with both at 75 every reading falls into one or the
+# other and nothing is held.
 #
-# OFF is the threshold with the real constraint. The fan exhausts to room air, so the chamber
-# cannot get far below ambient: an OFF target below room temperature is simply unreachable and
-# the fan latches on at the first warm moment and never switches off. (It was 58 F, which
-# could never have worked.) 69 F is reachable in a cool room but is close to ambient in many,
-# so expect long single runs rather than short cycles -- that is the trade for a 5 F band, and
-# the logged temperature_c will show which is actually happening. Raise ON before lowering
-# OFF if the fan runs too much; the two must never cross.
-FAN_ON_TEMP_F = 74.0
-FAN_OFF_TEMP_F = 69.0
+# Consequence to expect: air hovering around 75 F will switch the fan on and off at the 30s
+# sample rate. That is cheap here (a sleeve-bearing fan wears from running, not from
+# starting, and there is no compressor to protect) but it will look busy in the logs.
+#
+# Lettuce bolts, tipburns and turns bitter above roughly 75 F, so cooling now begins at that
+# line rather than below it. To restore a band later, lower OFF alone -- but not below what
+# the fan can actually reach: it exhausts to room air, so an OFF target under ambient is
+# unreachable and leaves the fan latched on. The two must never cross.
+FAN_ON_TEMP_F = 75.0
+FAN_OFF_TEMP_F = 75.0
 
 # BCM pin per basin that switches that basin's fan. Taken: 11, 17, 19 (and 2/3 for I2C, 4 for
 # 1-Wire). A basin with no entry here keeps its fan state in software but drives nothing, which

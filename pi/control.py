@@ -16,8 +16,9 @@ from config import (
 class FanController:
     """One per basin: decides the fan state from air temperature, and drives its GPIO pin.
 
-    Bang-bang with a hysteresis band rather than a single threshold, so a basin sitting right
-    at the setpoint does not switch the fan every 30s cycle.
+    Bang-bang against FAN_ON_TEMP_F / FAN_OFF_TEMP_F. Set apart they form a hysteresis band
+    and readings inside it hold the current state; set equal, as they are now, there is no
+    band and every reading decides.
 
     All the fan's policy lives here, including what to do with a cycle that produced no
     trusted reading — see update(). The pin is an output to a MOSFET or relay, never to the
@@ -75,10 +76,10 @@ class FanController:
         self._failsafe_announced = False
 
         temperature_f = temperature_c * 9.0 / 5.0 + 32.0
-        if temperature_f > FAN_ON_TEMP_F:
-            self._set(True, f"{temperature_f:.1f} F above {FAN_ON_TEMP_F:.0f} F")
+        if temperature_f >= FAN_ON_TEMP_F:
+            self._set(True, f"{temperature_f:.2f} F at or above {FAN_ON_TEMP_F:.0f} F")
         elif temperature_f < FAN_OFF_TEMP_F:
-            self._set(False, f"{temperature_f:.1f} F below {FAN_OFF_TEMP_F:.0f} F")
+            self._set(False, f"{temperature_f:.2f} F below {FAN_OFF_TEMP_F:.0f} F")
         else:
             self._apply()  # inside the band: hold, but keep the pin matching our state
         return self.fan_on
