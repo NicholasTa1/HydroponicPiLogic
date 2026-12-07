@@ -61,26 +61,69 @@ STUCK_VALUE_DECIMALS = 4    # spec §4: "identical value to 4 dp"
 FAN_ON_TEMP_F = 75.0
 FAN_OFF_TEMP_F = 75.0
 
-# BCM pin per basin that switches that basin's fan. Taken: 11, 17, 19 (and 2/3 for I2C, 4 for
-# 1-Wire). A basin with no entry here keeps its fan state in software but drives nothing, which
-# is what happens off a Pi.
+# --- Fan PWM ---
+# The fans are 4-wire CFM-A225SG-123-374-22 units (120mm, 12V, 0.28 A typ / 0.42 A max). The
+# Pi drives the BLUE wire only:
 #
-# DANGER: this pin switches the fan, it does not power it. The CFM-A2SG is a 12V fan drawing
-# 0.08-0.47 A typical depending on model (0.56 A max on the 3000 RPM one). A Pi GPIO is 3.3V
-# and a few mA, and the Pi has no 12V rail at all, so the fan needs its own 12V supply and a
-# MOSFET or relay in its negative lead, with that supply's ground tied to the Pi's. See
-# PROGRESS.md: an unshared ground has been the root cause of three faults on this build.
+#   Red    +12V  -> Mean Well PT-6503 12V rail, always on
+#   Black  GND   -> PT-6503 ground, TIED TO PI GROUND. An unshared ground has been the root
+#                   cause of three faults on this build; see PROGRESS.md.
+#   Blue   PWM   -> FAN_PWM_GPIO below. 10-60 kHz, VIH 2.5-6V, VIL 0-0.4V, so the Pi's 3.3V
+#                   drives it directly: no transistor and no level shifter.
+#   Yellow tach  -> not connected
 #
-# Do NOT instead PWM the fan's supply line to vary speed: the datasheet gives a 7V starting
-# voltage, so it will stall rather than slow down. Speed control needs the blue PWM wire,
-# present only on "-22" part numbers, which takes 10-60 kHz at VIH 2.5-6V (the Pi's 3.3V is in
-# range). This code only switches the fan fully on or off.
-FAN_GPIO_PINS: dict[str, int] = {"basin_1": 27}
+# All fans share one PWM signal (every blue wire on the same pin); each input draws only
+# microamps, so one GPIO fans out fine.
+#
+# Do NOT PWM the 12V supply line instead. The datasheet's starting voltage is 7V, so chopping
+# the supply stalls the fan rather than slowing it.
+#
+# MUST be hardware PWM: gpiozero's software PWM cannot hold 25 kHz. One-time Pi setup, which
+# nothing in this repo can do for you:
+#   1. add `dtoverlay=pwm` to /boot/firmware/config.txt and reboot
+#   2. pip install -r requirements.txt   (brings in rpi-hardware-pwm)
+# Check the pin took the PWM alt-function afterwards with `pinctrl get 18` -- it should report
+# a PWM function, not `ip` or `op`. If it does not, the overlay did not load.
+FAN_PWM_GPIO = 18           # BCM. Taken: 2/3 (I2C), 4 (1-Wire), 10 (valve), 11, 17, 19
+FAN_PWM_FREQ_HZ = 25_000    # mid-band of the datasheet's 10-60 kHz
 
-# False for the common active-LOW relay boards, where the pin must be pulled low to energise.
-# Getting this backwards runs the fan exactly when it should be off, so check it against the
-# board before trusting the loop.
-FAN_RELAY_ACTIVE_HIGH = True
+# Duty cycle in percent for each state. ON is full speed. OFF is nominally 0, but the
+# datasheet does not say whether this fan stops at 0% or idles at a minimum speed, and a
+# 4-wire fan that reads 0% as "no signal" may instead run flat out. Bench-test it with
+# test_fan.py and tune FAN_OFF_DUTY if the fans do not stop.
+FAN_ON_DUTY = 100.0
+FAN_OFF_DUTY = 0.0
+
+
+def _pwm_chip_and_channel(gpio: int) -> tuple[int, int]:
+    """(sysfs chip, PWM channel) for a GPIO -- which differs between Pi 4 and Pi 5.
+
+    Pi 4 drives PWM from the SoC: GPIO 12/18 are both channel 0, 13/19 both channel 1, on
+    pwmchip0. Pi 5 moved PWM into the RP1 southbridge, where the four pins get their own
+    channels 0-3 on pwmchip2. Hardcoding either set silently drives the wrong channel -- or
+    nothing at all -- on the other board, and PI_CONTROL_SPEC.md allows both, so this is
+    detected rather than assumed. Override with HYDRO_FAN_PWM_CHIP / _CHANNEL if the
+    detection is ever wrong on a new board or kernel.
+    """
+    try:
+        model = Path("/proc/device-tree/model").read_text(errors="ignore")
+    except OSError:
+        model = ""
+    is_pi5 = "Raspberry Pi 5" in model
+
+    if is_pi5:
+        chip, channels = 2, {12: 0, 13: 1, 18: 2, 19: 3}
+    else:
+        chip, channels = 0, {12: 0, 18: 0, 13: 1, 19: 1}
+
+    chip = int(os.environ.get("HYDRO_FAN_PWM_CHIP", chip))
+    channel = int(os.environ.get("HYDRO_FAN_PWM_CHANNEL", channels.get(gpio, 0)))
+    return chip, channel
+
+
+# (chip, channel) per basin. A basin with no entry here keeps its fan state in software but
+# drives nothing, which is what happens off a Pi.
+FAN_PWM_CHANNELS: dict[str, tuple[int, int]] = {"basin_1": _pwm_chip_and_channel(FAN_PWM_GPIO)}
 
 # How long to hold the fan at its last state when no trusted temperature arrives, before
 # failing toward cooling. 10 min = 20 missed 30s cycles: long enough to ride out a glitch,

@@ -803,6 +803,9 @@ if that is preferred. Not changed either way here — sending it was asked for d
   silent. Confirm it in Supabase, or ask for a log line if that is wanted.
 
 ## 2026-11-15 (fan control)
+> **Superseded 2026-12-07:** the fans moved to hardware PWM on BCM 18. There is no fan
+> relay and no `FAN_GPIO_PINS` / `FAN_RELAY_ACTIVE_HIGH` any more. The temperature logic
+> below is still current; the wiring is not. See the 2026-12-07 PWM entry.
 - **The fan loop now actually drives a pin.** `control.FanController` had the hysteresis logic
   but ended in `TODO: drive the actual relay/GPIO pin`, so nothing switched. It now holds a
   lazily-built `gpiozero.DigitalOutputDevice` on `FAN_GPIO_PINS[basin_id]` (BCM **27**; 11, 17
@@ -1151,3 +1154,81 @@ missing readings.
 Open items from the previous entry (valve polarity on the DFR0457, the float switch claimed on
 both BCM 11 and BCM 17, dead SCD41) are all unchanged and still blocking anything that moves
 water.
+
+## 2026-12-07 (fans moved from an on/off switch to hardware PWM)
+
+The fans are 4-wire `CFM-A225SG-123-374-22` units, so they are now driven on the blue PWM
+wire instead of switching their supply. The only MOSFET on the build is committed to the
+solenoid valve, which is what forced this. **The temperature logic is unchanged**: on at or
+above 75 F, off below, with the same 10-minute stale-reading failsafe.
+
+Wiring: red to the PT-6503 12 V rail (always on), black to that supply's ground **tied to the
+Pi's**, blue to BCM 18, yellow (tach) unused. All fans share the one PWM signal; each input
+draws microamps. 10-60 kHz at VIH 2.5-6 V means the Pi's 3.3 V drives it directly, with no
+transistor or level shifter.
+
+- `config.py`: `FAN_GPIO_PINS` / `FAN_RELAY_ACTIVE_HIGH` replaced by `FAN_PWM_GPIO = 18`,
+  `FAN_PWM_FREQ_HZ = 25_000`, `FAN_ON_DUTY` / `FAN_OFF_DUTY`, and `FAN_PWM_CHANNELS`.
+- `control.FanController`: now holds a lazily-built `rpi_hardware_pwm.HardwarePWM` instead of a
+  `DigitalOutputDevice`, takes `channel` rather than `pin`/`active_high`, and gained `close()`.
+  `update()` and `_update_without_reading()` are untouched.
+- `main.py`: the shutdown `finally` now calls `controller.close()` as well as setting off.
+- `test_fan.py`, `requirements.txt` (`rpi-hardware-pwm>=0.2.2`) updated.
+- BCM **27 is now free**.
+
+One-time Pi setup, which nothing in this repo can do: add `dtoverlay=pwm` to
+`/boot/firmware/config.txt`, reboot, and `pip install -r requirements.txt`. Confirm with
+`pinctrl get 18`, which should report a PWM function rather than `ip`/`op`.
+
+### Two corrections to the plan this came from
+
+**The chip and channel numbers are board-specific and were hardcoded to the Pi 4.** On a Pi 4
+the SoC generates PWM and GPIO 18 is channel 0 on `pwmchip0`. On a Pi 5, PWM moved into the RP1
+southbridge: GPIO 18 is channel **2** on `pwmchip**2**`. `PI_CONTROL_SPEC.md` allows either
+board and nothing in the repo pins it down, so a hardcoded `(0, 0)` would have driven the wrong
+channel -- or opened nothing -- on half the hardware this project says it supports.
+`config._pwm_chip_and_channel()` now reads `/proc/device-tree/model` and picks, with
+`HYDRO_FAN_PWM_CHIP` / `HYDRO_FAN_PWM_CHANNEL` to force it if detection is ever wrong.
+
+**`rpi-hardware-pwm` is pinned `>=0.2.2`**, because the `chip` argument does not exist in
+earlier releases. Unpinned, a Pi 5 would install an old version and fail with a `TypeError`
+that says nothing about the real cause.
+
+### What this costs, and it is not small
+
+**The fans can no longer be guaranteed off.** 12 V is now permanently applied and "off" is a
+duty cycle, so:
+
+- The datasheet does not say what this fan does at 0 % duty. Some 4-wire fans stop, some idle
+  at a minimum speed, and some read 0 % as "no signal" and deliberately run **full speed** as a
+  thermal safety default. Which one this is must be bench-tested, and if it is the third, no
+  value of `FAN_OFF_DUTY` will stop the fans -- that needs a switch back in the 12 V line.
+- **While the Pi is off, rebooting, or before the overlay loads, BCM 18 floats.** On most 4-wire
+  fans that means full speed. So the fans likely run whenever the Pi is not actively driving
+  them, which is outside the control loop entirely.
+- That makes the stale-reading failsafe close to redundant: the hardware now fails to
+  fans-on by itself.
+
+Thermally all three directions are safe -- a fan stuck on cannot cook the crop, which is why
+`_update_without_reading()` was written to fail that way in the first place. But it is noise in
+a room, continuous power draw, and a real deviation from spec §4's principle (stated for the
+dosing relays at lines 59 and 205) that power loss and reboot should fail to the *inactive*
+state. Recording it because it is a consequence of the hardware choice, not a bug to fix in
+software.
+
+### Verified
+
+Off-Pi against a recording fake `HardwarePWM`: 77 F -> duty 100; 71.6 F -> duty 0; exactly
+75.0 F -> duty 100 (the threshold is inclusive); `None` held at duty 0 up to
+`FAN_STALE_READING_S` then failsafed to 100; `close()` emitted `duty 0` *then* `stop()` and was
+safe to call twice; a basin with no channel tracked `fan_on` with zero hardware calls. Chip
+detection returned `(0, 0)` off-Pi and `(2, 2)` under the env override. `main.py` runs off-Pi
+in both modes, logging the fan output as unavailable. All changed files byte-compile. No
+references to `FAN_GPIO_PINS` or `FAN_RELAY_ACTIVE_HIGH` remain in code.
+
+Still unverified, and only a bench test can settle it: what the fans actually do at 0 % duty.
+
+### Open
+
+Unchanged and still blocking anything that moves water: the valve's `RELAY_ACTIVE_HIGH = False`
+against the active-HIGH DFR0457, and the float switch claimed on both BCM 11 and BCM 17.

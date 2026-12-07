@@ -5,52 +5,75 @@ from __future__ import annotations
 import time
 
 from config import (
-    FAN_GPIO_PINS,
+    FAN_OFF_DUTY,
     FAN_OFF_TEMP_F,
+    FAN_ON_DUTY,
     FAN_ON_TEMP_F,
-    FAN_RELAY_ACTIVE_HIGH,
+    FAN_PWM_CHANNELS,
+    FAN_PWM_FREQ_HZ,
+    FAN_PWM_GPIO,
     FAN_STALE_READING_S,
 )
 
 
 class FanController:
-    """One per basin: decides the fan state from air temperature, and drives its GPIO pin.
+    """One per basin: decides the fan state from air temperature, and drives its PWM channel.
 
     Bang-bang against FAN_ON_TEMP_F / FAN_OFF_TEMP_F. Set apart they form a hysteresis band
     and readings inside it hold the current state; set equal, as they are now, there is no
     band and every reading decides.
 
     All the fan's policy lives here, including what to do with a cycle that produced no
-    trusted reading — see update(). The pin is an output to a MOSFET or relay, never to the
-    fan itself; config.FAN_GPIO_PINS has the wiring constraints.
+    trusted reading -- see update(). The output is the fan's blue PWM wire, NOT its supply:
+    12V is permanently applied to the fans, so "off" means FAN_OFF_DUTY rather than no power,
+    and nothing this class does can guarantee the fans are stopped. config.FAN_PWM_GPIO has
+    the wiring and the one-time Pi setup.
     """
 
-    def __init__(self, basin_id: str, pin: int | None = None, active_high: bool = FAN_RELAY_ACTIVE_HIGH):
+    def __init__(self, basin_id: str, channel: tuple[int, int] | None = None):
         self.basin_id = basin_id
-        self.pin = FAN_GPIO_PINS.get(basin_id) if pin is None else pin
-        self.active_high = active_high
+        self.channel = FAN_PWM_CHANNELS.get(basin_id) if channel is None else channel
         self.fan_on = False
         self._device = None
         self._last_trusted_at: float | None = None
         self._failsafe_announced = False
 
+    def _duty(self) -> float:
+        return FAN_ON_DUTY if self.fan_on else FAN_OFF_DUTY
+
     def _get_device(self):
         # Built on first use so constructing a controller stays side-effect free off the Pi,
-        # the same way the sensors are built. A basin with no pin configured still tracks its
-        # state in software, which is what the off-Pi checks exercise.
-        if self._device is None and self.pin is not None:
-            from gpiozero import DigitalOutputDevice
+        # the same way the sensors are built. A basin with no channel configured still tracks
+        # its state in software, which is what the off-Pi checks exercise.
+        if self._device is None and self.channel is not None:
+            from rpi_hardware_pwm import HardwarePWM
 
-            self._device = DigitalOutputDevice(
-                self.pin, active_high=self.active_high, initial_value=self.fan_on
-            )
+            chip, pwm_channel = self.channel
+            device = HardwarePWM(pwm_channel=pwm_channel, hz=FAN_PWM_FREQ_HZ, chip=chip)
+            device.start(self._duty())
+            self._device = device
         return self._device
 
     def _apply(self) -> None:
         device = self._get_device()
         if device is not None:
-            # gpiozero's value is logical, so active_high=False inverts the pin for us.
-            device.value = int(self.fan_on)
+            device.change_duty_cycle(self._duty())
+
+    def close(self) -> None:
+        """Park the fans at the off duty and release the channel. Safe to call twice.
+
+        The duty goes down before the channel goes away. Stopping the channel first leaves the
+        pin wherever the kernel drops it, and a floating PWM input is exactly the case where a
+        4-wire fan is free to run flat out.
+        """
+        device, self._device = self._device, None
+        if device is None:
+            return
+        try:
+            device.change_duty_cycle(FAN_OFF_DUTY)
+            device.stop()
+        except Exception as exc:
+            print(f"[fan] {self.basin_id}: could not release PWM channel ({exc})")
 
     def _set(self, fan_on: bool, reason: str) -> None:
         if fan_on != self.fan_on:
@@ -81,7 +104,7 @@ class FanController:
         elif temperature_f < FAN_OFF_TEMP_F:
             self._set(False, f"{temperature_f:.2f} F below {FAN_OFF_TEMP_F:.0f} F")
         else:
-            self._apply()  # inside the band: hold, but keep the pin matching our state
+            self._apply()  # inside the band: hold, but keep the duty matching our state
         return self.fan_on
 
     def _update_without_reading(self, now: float) -> bool:

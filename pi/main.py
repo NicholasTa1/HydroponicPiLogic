@@ -559,7 +559,7 @@ def _update_fan_safely(fan_controllers: dict[str, FanController], basin_id: str,
         controller.update(temperature_c)
     except Exception as exc:
         if basin_id not in _fan_error_logged:
-            print(f"[fan] {basin_id}: GPIO fan output unavailable ({exc}); continuing without fan pin")
+            print(f"[fan] {basin_id}: PWM fan output unavailable ({exc}); continuing without fan control")
             _fan_error_logged.add(basin_id)
 
 
@@ -733,6 +733,10 @@ def main(max_cycles: int | None = None):
             try:
                 if controller._device is not None:
                     controller._set(False, "shutdown")
+                # Release the PWM channel as well. 12V stays on the fans whatever we do, so
+                # leaving the channel claimed and the duty wherever it was is the one exit
+                # that can leave them running with nothing in charge of them.
+                controller.close()
             except Exception:
                 pass
         conn.close()

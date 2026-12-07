@@ -1,6 +1,9 @@
 # Fill in as each sensor's real driver gets wired up.
 smbus2                  # I2C: ADS1115 (pH/EC), SCD41 (CO2/temp/humidity), VEML7700 (light)
-gpiozero                # GPIO: water level input, fan relay, NITRA water valve relay
+gpiozero                # GPIO: water level input, NITRA water valve
+rpi-hardware-pwm>=0.2.2 # 25 kHz hardware PWM on the fans' blue wire (needs dtoverlay=pwm).
+                        # >=0.2.2 for the `chip` argument: without it the Pi 5 cannot be
+                        # addressed at all, since its PWM lives on pwmchip2, not pwmchip0.
 supabase                # sync.py transport
 python-dotenv           # loads .env for local Supabase & Edenic credentials
 bless                   # ble_server.py GATT peripheral
