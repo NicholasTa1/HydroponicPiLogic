@@ -1260,3 +1260,17 @@ against the active-HIGH DFR0457, and the float switch claimed on both BCM 11 and
   start. If they do, `close()` should leave the pin held high instead of releasing it.
 - Startup: until the first cycle's update, GPIO 18 is in whatever state the Pi left it, so
   the fans may run for up to about one sample interval.
+
+## 2026-12-07 (`pi/gpio18.sh`: manual GPIO 18 switch)
+
+- Added `pi/gpio18.sh` for bench-testing the fan signal by hand: `toggle [seconds]` (default,
+  every 5 s), `hi` or `lo` (hold until Ctrl+C). Each change is printed with what the inverted
+  fans should do (HIGH = off, LOW = on).
+- The bash script uses `pi/.venv` (creating it if missing), installs `gpiozero` and `lgpio`
+  into it if absent (`lgpio` is gpiozero's backend on a Pi 5), writes the Python to a temp
+  file and runs it. It refuses to run while `hydro-sensors` or `hydro-showcase` is active,
+  since `main.py` drives the same pin.
+- Checked off-Pi: `bash -n` syntax check, and the Python part run against gpiozero's mock
+  pins (toggling, bad mode, zero interval). Not yet run on the Pi.
+- After using it, GPIO 18 is out of PWM mode: reboot before running `main.py` or
+  `test_fan.py`.
