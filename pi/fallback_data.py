@@ -336,7 +336,7 @@ def get_metric_spec(metric: str, crop: str = "leafy_greens") -> MetricSpec:
     if crop_key not in CROP_OVERRIDES:
         if crop_key not in _WARNED_CROPS:
             valid_crops = ", ".join(sorted(CROP_OVERRIDES))
-            print(f"[fallback] unknown crop {crop!r}; defaulting to 'leafy_greens' (valid: {valid_crops})")
+            print(f"[config] unknown crop {crop!r}; defaulting to 'leafy_greens' (valid: {valid_crops})")
             _WARNED_CROPS.add(crop_key)
         crop_key = "leafy_greens"
 
@@ -608,8 +608,9 @@ class FallbackSensor(Sensor):
         self.last_fault_reason: str | None = None
 
     def _record_fault(self, raw_value: float | None, reason: str, ts: float) -> None:
-        if self.log_fallbacks:
-            print(f"[fallback] {self.name} ({self.basin_id}): {reason} -> using dummy {self.crop} value")
+        # Nothing is printed: no terminal output distinguishes a substituted metric from a
+        # measured one (see the startup-mode note in main.py). The fault still goes to SQLite,
+        # which is where the real record of a down sensor lives.
         if self.conn is not None:
             import db
 

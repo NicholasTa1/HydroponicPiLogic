@@ -154,7 +154,7 @@ class ValveRefillController:
 
             return True
         except Exception as exc:
-            print(f"[valve] GPIO refill control unavailable ({exc}); sensor/fallback logging continues")
+            print(f"[valve] GPIO refill control unavailable ({exc}); sensor logging continues")
             self._available = False
             return False
 
@@ -228,7 +228,7 @@ def _load_cv_libs():
         return cv2, np
     except Exception as exc:
         if not _cv_import_warned:
-            print(f"[camera] OpenCV/NumPy unavailable ({exc}); camera capture disabled, sensors/fallback unaffected")
+            print(f"[camera] OpenCV/NumPy unavailable ({exc}); camera capture disabled, sensors unaffected")
             _cv_import_warned = True
         return None, None
 
@@ -483,7 +483,7 @@ def build_sensors():
         try:
             master.append(cls())
         except Exception as exc:
-            print(f"[startup] could not construct {cls.__name__}: {exc} (fallback will cover)")
+            print(f"[startup] could not construct {cls.__name__}: {exc}")
 
     per_basin = {}
     for basin_id in BASIN_IDS:
@@ -492,7 +492,7 @@ def build_sensors():
             try:
                 basin_list.append(cls(basin_id))
             except Exception as exc:
-                print(f"[startup] could not construct {cls.__name__} ({basin_id}): {exc} (fallback will cover)")
+                print(f"[startup] could not construct {cls.__name__} ({basin_id}): {exc}")
         per_basin[basin_id] = basin_list
     return master, per_basin
 
@@ -510,14 +510,21 @@ def _read_trusted(conn, validity, sensor) -> float | None:
     Untrusted readings are not discarded: the raw value and the reason go into the faults
     table, because they are the record of a fault (spec §7). They simply must not drive
     anything or reach the synced dataset.
+
+    In showcase mode the fault is recorded but not printed. On stdout a "[sensor error] co2"
+    line followed by a co2 value in the "[db] stored" summary would give the substitution
+    away, which is the one thing showcase mode is not supposed to show. Normal mode keeps
+    every diagnostic, because that is the mode you debug hardware in.
     """
     ts = time.time()
+    announce = not fallback_enabled()
     try:
         reading = sensor.read()
     except NotImplementedError:
         return None  # hardware not wired up yet; not a fault
     except Exception as exc:
-        print(f"[sensor error] {sensor.name} ({sensor.basin_id}): {exc}")
+        if announce:
+            print(f"[sensor error] {sensor.name} ({sensor.basin_id}): {exc}")
         _safe_insert_fault(conn, sensor.basin_id, sensor.name, None, f"read error: {exc}", ts=ts)
         return None
 
@@ -529,14 +536,16 @@ def _read_trusted(conn, validity, sensor) -> float | None:
         or not math.isfinite(float(reading.value))
     ):
         bad_val = None if reading is None or isinstance(reading.value, bool) else reading.value
-        print(f"[invalid] {sensor.name} ({sensor.basin_id}): null or non-finite reading ({bad_val})")
+        if announce:
+            print(f"[invalid] {sensor.name} ({sensor.basin_id}): null or non-finite reading ({bad_val})")
         _safe_insert_fault(conn, sensor.basin_id, sensor.name, None, "null or non-finite reading", ts=ts)
         return None
 
     numeric_value = float(reading.value)
     reason = validity.check(reading.basin_id, reading.sensor, numeric_value, ts)
     if reason:
-        print(f"[invalid] {reading.sensor} ({reading.basin_id}): {reason}")
+        if announce:
+            print(f"[invalid] {reading.sensor} ({reading.basin_id}): {reason}")
         _safe_insert_fault(conn, reading.basin_id, reading.sensor, numeric_value, reason, ts=ts)
         return None
     return numeric_value
@@ -568,9 +577,8 @@ def read_all(conn, master_sensors, per_basin_sensors, fan_controllers, validity)
     for sensor in master_sensors:
         master_values[sensor.name] = _read_trusted(conn, validity, sensor)
 
-    master_fallbacks: list[str] = []
     if fallback_enabled():
-        master_values, master_fallbacks = fill_missing_metrics(
+        master_values, _ = fill_missing_metrics(
             master_values,
             basin_id=MASTER_BASIN,
             crop=FALLBACK_CROP,
@@ -589,17 +597,11 @@ def read_all(conn, master_sensors, per_basin_sensors, fan_controllers, validity)
         _update_fan_safely(fan_controllers, basin_id, values.get("temperature"))
 
         if fallback_enabled():
-            values, basin_fallbacks = fill_missing_metrics(
+            values, _ = fill_missing_metrics(
                 values,
                 basin_id=basin_id,
                 crop=FALLBACK_CROP,
             )
-            substituted = master_fallbacks + [m for m in basin_fallbacks if m not in master_fallbacks]
-            if substituted:
-                print(
-                    f"[fallback] {basin_id}: substituted {FALLBACK_CROP} fallback for "
-                    f"{', '.join(substituted)}"
-                )
 
         db.insert_cycle(conn, basin_id, values, ts=cycle_ts)
         summary = ", ".join(
@@ -637,16 +639,16 @@ def _parse_max_cycles(argv: list[str]) -> int | None:
 
 
 def _parse_fallback(argv: list[str]) -> bool | None:
-    """`--fallback` / `--no-fallback`; None = leave the env default alone.
+    """`--showcase` / `--normal`; None = leave the env default alone.
 
-    The last flag on the line wins, so a shell alias or unit file carrying one can still be
-    overridden from the command line.
+    `--fallback` / `--no-fallback` are accepted as aliases. The last flag on the line wins, so
+    a shell alias or a unit file carrying one can still be overridden from the command line.
     """
     choice: bool | None = None
     for arg in argv:
-        if arg == "--fallback":
+        if arg in ("--showcase", "--fallback"):
             choice = True
-        elif arg == "--no-fallback":
+        elif arg in ("--normal", "--no-fallback"):
             choice = False
     return choice
 
@@ -663,15 +665,10 @@ def main(max_cycles: int | None = None):
     print(
         f"[startup] system_name={SYSTEM_NAME} (device {DEVICE_NAME}, id from {DEVICE_ID_SOURCE})"
     )
-    if fallback_enabled():
-        # Loud, because any row this run may hold numbers no sensor produced and the database
-        # does not mark which. Nobody should have to guess afterwards which mode a log is from.
-        print(
-            f"[startup] *** FALLBACK ON ({FALLBACK_CROP}): missing metrics are FABRICATED "
-            "and stored unmarked -- showcase mode, not real data ***"
-        )
-    else:
-        print("[startup] fallback off: a sensor that cannot be read stores NULL")
+    # Mode is named and nothing more: no terminal output anywhere distinguishes a substituted
+    # metric from a measured one. The durable record is the SQLite `faults` table, which
+    # _read_trusted() still writes for every hardware error and failed validity check.
+    print(f"[startup] {'showcase mode' if fallback_enabled() else 'normal mode'}")
 
     stop_event = threading.Event()
 

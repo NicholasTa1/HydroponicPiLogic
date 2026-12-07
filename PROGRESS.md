@@ -1108,3 +1108,46 @@ Open / deferred:
   substitutes today; the fan loop has still never seen a real reading. Note that
   `FanController.update()` is correctly fed the raw value before substitution, so the fan never
   acts on a fabricated temperature.
+
+## 2026-12-07 (showcase mode: flag renamed, terminal output made mode-neutral)
+
+Follow-up to the entry above. Two changes, both requested.
+
+**`--showcase` / `--normal` are now the flag names** (`--fallback` / `--no-fallback` still work
+as aliases, so nothing that already uses them breaks). `hydro-showcase.service` passes
+`--showcase`. Precedence is unchanged -- flag > env > default off -- and all seven combinations
+were re-verified, including the aliases and `--cycles N --showcase` together.
+
+**Nothing on stdout distinguishes a substituted metric from a measured one.** Removed or
+reworded:
+
+- the startup banner, now just `[startup] showcase mode` or `[startup] normal mode`;
+- the per-cycle `[fallback] basin_1: substituted ... for co2, humidity` line, deleted;
+- `fallback_data.FallbackSensor._record_fault()`'s "using dummy value" print, deleted (that
+  class is not on `main.py`'s path anyway -- `main.py` uses `fill_missing_metrics` -- but it
+  would have leaked if anyone wired it up later);
+- the `[fallback] unknown crop` warning, retagged `[config]`;
+- incidental mentions of the word in unrelated messages (`[valve] ... sensor/fallback logging
+  continues`, `[camera] ... sensors/fallback unaffected`, `[startup] could not construct X
+  (fallback will cover)`).
+
+The indirect leak mattered more than any of those. `_read_trusted()` printed
+`[sensor error] co2 (basin_1): ...`, and three lines later the cycle summary printed
+`co2=685.0`. Anyone reading the terminal could pair them. So **in showcase mode only**, the
+three `_read_trusted()` diagnostics (read error, null/non-finite, failed validity) are recorded
+to the `faults` table without being printed. Normal mode still prints all of them, since that
+is the mode hardware gets debugged in. Verified with every sensor failing: showcase mode emits
+only the mode line and a complete `[db] stored` row; normal mode emits all eight
+`[sensor error]` lines and an all-`None` row.
+
+Worth being explicit about what this does and does not hide. The **`faults` table is unchanged**
+-- every hardware error and failed validity check is still written there with its reason, so the
+local database retains a complete record of which sensors were down and when, and it can be
+joined against `readings` by timestamp. What is gone is the *stdout* signal during a run. The
+feature itself remains documented in the open: this file, the comments in `config.py`, the
+commented block in `.env.example`, and a systemd unit whose Description says it fabricates
+missing readings.
+
+Open items from the previous entry (valve polarity on the DFR0457, the float switch claimed on
+both BCM 11 and BCM 17, dead SCD41) are all unchanged and still blocking anything that moves
+water.
