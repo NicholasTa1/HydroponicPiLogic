@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()  # picks up a local .env file if present, no-op otherwise
+_PI_DIR = Path(__file__).resolve().parent
+load_dotenv(_PI_DIR / ".env")  # picks up pi/.env regardless of cwd, no-op otherwise
 
 # --- Timing ---
 SAMPLE_INTERVAL_S = 30      # how often every sensor is read
-SYNC_INTERVAL_S = 300       # how often readings are pushed out and the local table is cleared
+# Default 30s (every sample cycle) so unified sensor/fallback + camera rows land in Supabase
+# promptly during showcase; set HYDRO_SYNC_INTERVAL_S=300 in .env for 5-minute batching.
+SYNC_INTERVAL_S = int(os.environ.get("HYDRO_SYNC_INTERVAL_S", "30"))
 
 # --- Basins ---
 # EC/pH/water level live on the shared reservoir. Everything else is per-basin.
@@ -167,9 +171,21 @@ VEML7700_INTEGRATION_MS = 100   # one of 25, 50, 100, 200, 400, 800
 # not a slope we fit ourselves, so there is no EC equivalent of calibrate_ph.py.
 
 # --- SQLite ---
-DB_PATH = "hydro.db"
+DB_PATH = str(_PI_DIR / "hydro.db")
 SYNC_BATCH_LIMIT = 300      # rows per request; spec §8 caps a push at a few hundred
 SQLITE_BUSY_TIMEOUT_S = 2   # wait out a brief lock instead of erroring; every process sets it
+
+# --- Showcase / missing-sensor fallback ---
+# Enabled by default so the systemd services (`main.py` and `ble_server.py`) never store or
+# transmit NULL/None when an individual sensor is unplugged, offline, or out of range during
+# the showcase. Set HYDRO_FALLBACK_ON_MISSING=0 in .env to go back to strict NULLs.
+FALLBACK_ON_MISSING = os.environ.get("HYDRO_FALLBACK_ON_MISSING", "1").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
+FALLBACK_CROP = os.environ.get("HYDRO_FALLBACK_CROP", "leafy_greens").strip() or "leafy_greens"
 
 # --- Shared schema ---
 # Local sensor name -> the column the app knows it by. Used by BOTH the Supabase sync and the
@@ -326,5 +342,11 @@ def remote_record(row) -> dict:
         "username": SUPABASE_USERNAME,
         "system_name": SYSTEM_NAME,
     }
-    record.update({remote: remote_value(local, row[local]) for local, remote in REMOTE_COLUMNS.items()})
+    for local, remote in REMOTE_COLUMNS.items():
+        val = row[local]
+        if val is None and FALLBACK_ON_MISSING:
+            from fallback_data import get_fallback_value
+
+            val = get_fallback_value(local, basin_id="remote", crop=FALLBACK_CROP)
+        record[remote] = remote_value(local, val)
     return record

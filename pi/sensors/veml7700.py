@@ -86,7 +86,11 @@ class VEML7700:
         self.gain = gain
         self.integration_ms = integration_ms
         self.bus = SMBus(bus_number)
-        self._configure()
+        try:
+            self._configure()
+        except Exception:
+            self.bus.close()
+            raise
 
     def _configure(self):
         config = (_GAIN_BITS[self.gain] << 11) | (_INTEGRATION_BITS[self.integration_ms] << 6)

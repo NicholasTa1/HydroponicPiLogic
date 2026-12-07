@@ -1,3 +1,11 @@
+"""Standalone camera CV & NITRA refill script (now merged into `pi/main.py`).
+
+NOTE: All camera capture, Excess Green / HSV wilting analysis, and NITRA solenoid water-refill
+logic from this file is now integrated directly into `pi/main.py`. For the showcase / normal
+operation, run ONLY `python3 main.py` (do not run `camera.py` alongside `main.py`, as both use
+the same camera and GPIO pins 11/10).
+"""
+
 import csv
 import statistics
 import time

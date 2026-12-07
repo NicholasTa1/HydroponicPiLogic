@@ -60,6 +60,8 @@ class SCD4X:
         self.bus = SMBus(bus_number)
         self._cached = None
         self._cached_at = 0.0
+        self._last_error: Exception | None = None
+        self._failed_at = 0.0
         self._started = False
 
     def _command(self, command: int) -> None:
@@ -93,19 +95,27 @@ class SCD4X:
         now = time.monotonic()
         if self._cached is not None and now - self._cached_at < _MEASUREMENT_INTERVAL_S:
             return self._cached
+        if self._last_error is not None and now - self._failed_at < 2.0:
+            raise self._last_error
 
-        if not self._started:
-            self.start()
+        try:
+            if not self._started:
+                self.start()
 
-        deadline = time.monotonic() + 2 * _MEASUREMENT_INTERVAL_S
-        while not self.data_ready():
-            if time.monotonic() > deadline:
-                raise TimeoutError("SCD4x reported no measurement ready")
-            time.sleep(0.5)
+            deadline = time.monotonic() + 2 * _MEASUREMENT_INTERVAL_S
+            while not self.data_ready():
+                if time.monotonic() > deadline:
+                    raise TimeoutError("SCD4x reported no measurement ready")
+                time.sleep(0.5)
 
-        self._cached = convert_measurement(words_from_response(self._read(_READ_MEASUREMENT, 9)))
-        self._cached_at = time.monotonic()
-        return self._cached
+            self._cached = convert_measurement(words_from_response(self._read(_READ_MEASUREMENT, 9)))
+            self._cached_at = time.monotonic()
+            self._last_error = None
+            return self._cached
+        except Exception as exc:
+            self._last_error = exc
+            self._failed_at = time.monotonic()
+            raise
 
     def close(self):
         self.bus.close()

@@ -1,9 +1,11 @@
 # Fill in as each sensor's real driver gets wired up.
-smbus2          # I2C: ADS1115 (pH/EC), SCD41 (CO2/temp/humidity)
-gpiozero        # GPIO: water level input, and relays (fans, dosing pumps) later
-supabase        # sync.py transport
-python-dotenv   # loads .env for local Supabase credentials
-bless           # ble_server.py GATT peripheral
+smbus2                  # I2C: ADS1115 (pH/EC), SCD41 (CO2/temp/humidity), VEML7700 (light)
+gpiozero                # GPIO: water level input, fan relay, NITRA water valve relay
+supabase                # sync.py transport
+python-dotenv           # loads .env for local Supabase & Edenic credentials
+bless                   # ble_server.py GATT peripheral
+opencv-python-headless  # canopy camera capture & Excess Green CV analysis in main.py
+numpy                   # array operations for Excess Green / HSV canopy analysis
 
 # gpiozero rather than RPi.GPIO: RPi.GPIO installs on a Pi 5 but fails at runtime
 # ("cannot determine SOC peripheral base address"). gpiozero works on both Pi 4 and Pi 5.

@@ -18,6 +18,7 @@ lets a second process (BLE) serve history without racing the sync cycle.
 
 from __future__ import annotations
 
+from pathlib import Path
 import sqlite3
 import time
 
@@ -87,9 +88,8 @@ def connect(db_path: str = DB_PATH) -> sqlite3.Connection:
 
 def connect_readonly(db_path: str = DB_PATH) -> sqlite3.Connection:
     """Read-only handle for other processes. Cannot create or migrate anything, by design."""
-    conn = sqlite3.connect(
-        f"file:{db_path}?mode=ro", uri=True, timeout=SQLITE_BUSY_TIMEOUT_S
-    )
+    uri = f"{Path(db_path).resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=SQLITE_BUSY_TIMEOUT_S)
     conn.row_factory = sqlite3.Row
     return conn
 

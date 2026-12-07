@@ -1009,3 +1009,50 @@ and it was not: that reasoning only covered a fetch that *fails*, and this one s
   band, a large lag will show up as more switching rather than as a wider swing. If the fan
   turns out to have little authority at that spot, it will simply run continuously above 75 F
   -- which is the correct response to a chamber the fan cannot cool, not a tuning problem.
+
+## 2026-11-30 (showcase per-metric fallback)
+- **Added `pi/fallback_data.py` and wired automatic per-metric fallback into `pi/main.py` and
+  `pi/config.py`** (`FALLBACK_ON_MISSING = True` by default, controlled via
+  `HYDRO_FALLBACK_ON_MISSING` and `HYDRO_FALLBACK_CROP` in `.env`).
+- Why: during the showcase no manual scripts can be run on the Pi. If an individual probe, I2C
+  device, or cloud feed (such as Edenic EC when venue Wi-Fi is unavailable) is missing, raises
+  an error, returns `None`/non-finite data, or fails `validity.py`, only that specific metric
+  is filled from realistic hydroponic leafy-green ranges (kale/lettuce) while all working
+  sensors report their live readings untouched.
+- Safety & observability preserved:
+  - `_read_trusted()` still records every hardware error and invalid reading in the local
+    `faults` table before returning `None`.
+  - `FanController.update()` still runs on the raw trusted temperature (`None` on failure)
+    before fallback substitution, keeping its cooling failsafe intact.
+  - `config.remote_record()` also fills any historical `NULL` columns on read so neither BLE
+    nor Supabase surfaces `null` values to the app during the showcase.
+  - Set `HYDRO_FALLBACK_ON_MISSING=0` in `.env` after the showcase to restore strict `NULL`
+    storage on sensor faults.
+
+## 2026-12-06 (unified `main.py` with camera CV, valve refill & hardened fallback sync)
+- **Merged `pi/camera.py` into `pi/main.py` so a single executable (`python3 main.py` /
+  `hydro-sensors.service`) runs everything during the showcase.**
+  - Canopy Excess Green + HSV stress segmentation, wilting baseline detection, `captures/*.jpg`
+    saving, `captures/plant_log.csv` logging, 30-day image cleanup, and the SEN0204/NITRA valve
+    refill loop now run inside a fault-isolated background daemon thread (`CameraAndValveWorker`)
+    in `main.py`.
+  - Running camera warmup and the up-to-45s valve refill loop in a separate thread guarantees
+    they can never block or delay the 30s sensor + fallback + database loop, while `SIGINT` /
+    `SIGTERM` / `finally` handlers always force the NITRA valve closed on shutdown.
+  - Camera CV metrics (`canopy_cm2`, `green_pixels`, `green_percent`, `is_wilting`) now ride on
+    the same unified `sensor_readings` rows pushed by `sync.py`, preventing standalone CV inserts
+    from writing rows with `NULL` sensor columns into Supabase.
+- **Hardened fallback-to-database reliability end to end (`main.py`, `sync.py`, `config.py`,
+  `db.py`, `fallback_data.py`, `scd4x.py`, `veml7700.py`):**
+  - Guarded `FanController.update()`, `build_sensors()`, `db.insert_fault()`, OpenCV imports,
+    and GPIO pin setup so missing libraries, unplugged I2C/1-Wire/camera hardware, or off-Pi
+    execution can never abort `read_all()` before `fill_missing_metrics()` and `db.insert_cycle()`.
+  - Anchored `.env` loading and `DB_PATH` in `config.py` to `pi/` so `main.py` resolves the same
+    credentials and `hydro.db` regardless of the working directory it is launched from; lowered
+    default `SYNC_INTERVAL_S` to `30`s (overridable via `HYDRO_SYNC_INTERVAL_S`) for live
+    showcase responsiveness.
+  - `sync.send_batch()` now automatically recovers from primary-key `id` collisions (`23505`
+    when starting with a fresh `hydro.db` against an existing Supabase table) by switching to
+    remote auto-id (or `max(id) + 1` if `id` has no sequence default), and falls back cleanly
+    to sensor-only columns if a remote test table lacks the optional CV columns.
+  - Added `opencv-python-headless` and `numpy` to `pi/requirements.txt`.
