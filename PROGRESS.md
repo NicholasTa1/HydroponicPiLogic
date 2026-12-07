@@ -1056,3 +1056,55 @@ and it was not: that reasoning only covered a fetch that *fails*, and this one s
     remote auto-id (or `max(id) + 1` if `id` has no sequence default), and falls back cleanly
     to sensor-only columns if a remote test table lacks the optional CV columns.
   - Added `opencv-python-headless` and `numpy` to `pi/requirements.txt`.
+
+## 2026-12-07 (fallback mode made an explicit switch, default off)
+
+The showcase fallback landed in `6579d65` defaulting to **on**, read once from
+`HYDRO_FALLBACK_ON_MISSING` in the gitignored `pi/.env`. Turning it off meant editing that
+file and restarting. Two problems with that, both about which mode you are in rather than
+about the fallback itself:
+
+- **Default-on is the wrong direction.** A fresh clone, a teammate's Pi, or a `.env` that was
+  never copied all ran with fabricated readings and no way to tell from the repo. The failure
+  is silent -- a row that looks fine for a probe that is unplugged -- so it has to be opt-in.
+- **The switch lived in a credentials file**, mixing secrets with run mode, and `.env` is
+  gitignored, so nothing in the repo recorded which mode a given Pi was in.
+
+Changes:
+
+- `config.py`: default flipped to **off**. The flag is now `fallback_enabled()` /
+  `set_fallback_enabled()` rather than the `FALLBACK_ON_MISSING` constant, because a constant
+  imported at module load cannot be changed by a command-line flag afterwards -- and
+  `remote_record()` substitutes a second time at sync time, so both call sites have to agree
+  within one process.
+- `main.py`: `--fallback` / `--no-fallback`, parsed beside the existing `--cycles`. Precedence
+  is flag > env > default (off); the last flag on the line wins. Verified all six combinations.
+- `main.py` startup banner now states the mode outright, and shouts when fallback is on. Any
+  row in that run may hold numbers no sensor produced and *the database does not mark which*
+  (deliberately -- an indicator column was considered and ruled out), so the log is the only
+  record of which mode produced a given row. It should not be ambiguous.
+- `systemd/hydro-showcase.service` (new): the same unit with `--fallback` on the ExecStart, so
+  switching on the Pi is `systemctl start hydro-showcase` / `start hydro-sensors` with no file
+  editing, and showcase mode is visible in a committed file. Both units carry mutual
+  `Conflicts=` -- they drive the same GPIO pins, camera and `hydro.db`, so an overlap would be
+  two processes fighting over the valve. Deliberately **not** `enable`d: that is how a demo
+  mode survives a reboot and quietly becomes the normal mode.
+- `.env.example` documents the env var as the third-choice mechanism, commented out.
+
+Open / deferred:
+
+- **The refill valve is still wrong in `main.py` and is the one blocking item.**
+  `RELAY_ACTIVE_HIGH = False` assumes an active-LOW relay board, but the DFR0457 is a MOSFET
+  driven straight off the gate (active-HIGH). With gpiozero inverting, logical "off" drives the
+  pin HIGH and the valve **opens** -- at startup, and again in `close_safely()`, which is the
+  handler whose whole job is to shut the water off on SIGINT/SIGTERM. `pi/Command.txt` uses
+  `active_high=True`, so the manual test and the service contradict each other.
+- **The float switch has two pin numbers in one process.** `config.WATER_LEVEL_GPIO_PIN = 17`
+  feeds the `WaterLevel` sensor; `main.py` hardcodes `SENSOR_PIN = 11` for the refill loop.
+  Whichever is wrong reads a floating input, which with `pull_up=False` rests LOW and the
+  refill loop reads that as "water low" -- opening the valve for up to 45 s, every cycle.
+  Needs the wiring confirmed before either is changed.
+- SCD41 still dead, so `temperature`/`humidity`/`co2` are the metrics fallback actually
+  substitutes today; the fan loop has still never seen a real reading. Note that
+  `FanController.update()` is correctly fed the raw value before substitution, so the fan never
+  acts on a fabricated temperature.

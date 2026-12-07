@@ -176,15 +176,38 @@ SYNC_BATCH_LIMIT = 300      # rows per request; spec §8 caps a push at a few hu
 SQLITE_BUSY_TIMEOUT_S = 2   # wait out a brief lock instead of erroring; every process sets it
 
 # --- Showcase / missing-sensor fallback ---
-# Enabled by default so the systemd services (`main.py` and `ble_server.py`) never store or
-# transmit NULL/None when an individual sensor is unplugged, offline, or out of range during
-# the showcase. Set HYDRO_FALLBACK_ON_MISSING=0 in .env to go back to strict NULLs.
-FALLBACK_ON_MISSING = os.environ.get("HYDRO_FALLBACK_ON_MISSING", "1").strip().lower() not in {
-    "0",
-    "false",
-    "no",
-    "off",
+# OFF by default. A sensor that cannot be read stores NULL: that is the honest record, and it
+# is what everything downstream expects -- the fan failsafe, the faults table, and anyone
+# reading the history later. Fabricated readings are opt-in because the failure they cause is
+# a silent one: a row that looks fine for a probe that is unplugged.
+#
+# Three ways to turn it on, highest priority first:
+#   1. `python3 main.py --fallback`     one run, nothing to remember to undo
+#   2. HYDRO_FALLBACK_ON_MISSING=1      in pi/.env, or Environment= in a systemd unit
+#   3. set_fallback_enabled(True)       from code or a test
+# systemd/hydro-showcase.service uses (1), so showcase mode lives in a committed file rather
+# than in whatever the Pi's gitignored .env happens to say.
+_FALLBACK_ON_MISSING = os.environ.get("HYDRO_FALLBACK_ON_MISSING", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
 }
+
+
+def fallback_enabled() -> bool:
+    """Whether missing metrics get fabricated values this run.
+
+    A function rather than a constant so `--fallback` can flip it after import and every
+    caller sees it -- including remote_record() below, which substitutes again at sync time.
+    """
+    return _FALLBACK_ON_MISSING
+
+
+def set_fallback_enabled(enabled: bool) -> None:
+    """Override the env default. Call once at startup, before the first read cycle."""
+    global _FALLBACK_ON_MISSING
+    _FALLBACK_ON_MISSING = bool(enabled)
 FALLBACK_CROP = os.environ.get("HYDRO_FALLBACK_CROP", "leafy_greens").strip() or "leafy_greens"
 
 # --- Shared schema ---
@@ -344,7 +367,7 @@ def remote_record(row) -> dict:
     }
     for local, remote in REMOTE_COLUMNS.items():
         val = row[local]
-        if val is None and FALLBACK_ON_MISSING:
+        if val is None and fallback_enabled():
             from fallback_data import get_fallback_value
 
             val = get_fallback_value(local, basin_id="remote", crop=FALLBACK_CROP)

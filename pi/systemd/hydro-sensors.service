@@ -6,6 +6,9 @@
 [Unit]
 Description=Hydroponic sensor logging and control loop
 After=network.target
+# hydro-showcase.service is the same loop with fabricated fallback readings. Both drive
+# the same GPIO pins, camera and hydro.db, so starting either one stops the other.
+Conflicts=hydro-showcase.service
 
 [Service]
 Type=simple

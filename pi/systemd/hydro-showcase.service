@@ -1,0 +1,32 @@
+# Showcase variant of hydro-sensors: identical, except main.py runs with --fallback, so any
+# metric whose sensor is unplugged/offline/invalid is filled from fallback_data.py instead of
+# being stored as NULL. Those values are FABRICATED and the database does not mark them.
+#
+# Switch modes without editing any file:
+#   sudo systemctl start hydro-showcase    # stops hydro-sensors automatically (Conflicts=)
+#   sudo systemctl start hydro-sensors     # back to real-sensors-only
+# Check which is live:  systemctl is-active hydro-sensors hydro-showcase
+#
+# Do not `enable` this one. Leaving it enabled is how a demo mode survives a reboot and
+# quietly becomes the normal mode.
+
+[Unit]
+Description=Hydroponic controller (SHOWCASE: fabricates missing sensor readings)
+After=network.target
+# Both units drive the same GPIO pins, camera and hydro.db, so they must never overlap.
+Conflicts=hydro-sensors.service
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/HydroponicPiLogic/pi
+ExecStart=/home/pi/HydroponicPiLogic/pi/.venv/bin/python main.py --fallback
+Restart=always
+RestartSec=5
+Nice=-5
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

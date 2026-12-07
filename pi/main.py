@@ -4,7 +4,7 @@ Runs as a single executable (`python3 main.py` or via `hydro-sensors.service`):
 - Every 30s (`SAMPLE_INTERVAL_S`): reads all 8 sensors (`ph`, `ec`, `water_level`, `temperature`,
   `water_temp`, `humidity`, `co2`, `light`), validates against spec §4, updates `FanController`
   on raw trusted temperature, substitutes realistic leafy-green fallback values (`fallback_data.py`)
-  for any sensor that errors/returns None/fails validity when `FALLBACK_ON_MISSING` is enabled,
+  for any sensor that errors/returns None/fails validity when fallback is enabled (--fallback),
   writes the complete cycle row to local SQLite (`hydro.db`), and syncs pending rows (along with
   the latest camera CV metrics when available) to Supabase (`sensor_readings`).
 - Background worker thread (merged from `camera.py`): monitors the SEN0204 water-level pin and
@@ -42,7 +42,8 @@ from config import (
     DEVICE_ID_SOURCE,
     DEVICE_NAME,
     FALLBACK_CROP,
-    FALLBACK_ON_MISSING,
+    fallback_enabled,
+    set_fallback_enabled,
     MASTER_BASIN,
     SAMPLE_INTERVAL_S,
     SYNC_BATCH_LIMIT,
@@ -557,7 +558,7 @@ def read_all(conn, master_sensors, per_basin_sensors, fan_controllers, validity)
     """Read every sensor once and store one row per grow basin for this cycle.
 
     The master basin feeds every grow basin, so its values (pH, EC, water level) are read once
-    and written into each basin's row. When FALLBACK_ON_MISSING is enabled, any metric whose
+    and written into each basin's row. When fallback is enabled, any metric whose
     sensor returned None/error/invalid is filled for that metric alone from fallback_data.py
     after hardware control updates run, guaranteeing non-null readings in the database.
     """
@@ -568,7 +569,7 @@ def read_all(conn, master_sensors, per_basin_sensors, fan_controllers, validity)
         master_values[sensor.name] = _read_trusted(conn, validity, sensor)
 
     master_fallbacks: list[str] = []
-    if FALLBACK_ON_MISSING:
+    if fallback_enabled():
         master_values, master_fallbacks = fill_missing_metrics(
             master_values,
             basin_id=MASTER_BASIN,
@@ -587,7 +588,7 @@ def read_all(conn, master_sensors, per_basin_sensors, fan_controllers, validity)
         # the fan where it is) from a sensor that has died (fail toward cooling).
         _update_fan_safely(fan_controllers, basin_id, values.get("temperature"))
 
-        if FALLBACK_ON_MISSING:
+        if fallback_enabled():
             values, basin_fallbacks = fill_missing_metrics(
                 values,
                 basin_id=basin_id,
@@ -635,15 +636,42 @@ def _parse_max_cycles(argv: list[str]) -> int | None:
     return None
 
 
+def _parse_fallback(argv: list[str]) -> bool | None:
+    """`--fallback` / `--no-fallback`; None = leave the env default alone.
+
+    The last flag on the line wins, so a shell alias or unit file carrying one can still be
+    overridden from the command line.
+    """
+    choice: bool | None = None
+    for arg in argv:
+        if arg == "--fallback":
+            choice = True
+        elif arg == "--no-fallback":
+            choice = False
+    return choice
+
+
 def main(max_cycles: int | None = None):
     if max_cycles is None:
         max_cycles = _parse_max_cycles(sys.argv[1:])
 
+    override = _parse_fallback(sys.argv[1:])
+    if override is not None:
+        set_fallback_enabled(override)
+
     print("Starting Unified Hydroponics Controller (Press Ctrl+C to stop)...")
     print(
-        f"[startup] system_name={SYSTEM_NAME} (device {DEVICE_NAME}, id from {DEVICE_ID_SOURCE}), "
-        f"fallback_on_missing={FALLBACK_ON_MISSING} (crop={FALLBACK_CROP})"
+        f"[startup] system_name={SYSTEM_NAME} (device {DEVICE_NAME}, id from {DEVICE_ID_SOURCE})"
     )
+    if fallback_enabled():
+        # Loud, because any row this run may hold numbers no sensor produced and the database
+        # does not mark which. Nobody should have to guess afterwards which mode a log is from.
+        print(
+            f"[startup] *** FALLBACK ON ({FALLBACK_CROP}): missing metrics are FABRICATED "
+            "and stored unmarked -- showcase mode, not real data ***"
+        )
+    else:
+        print("[startup] fallback off: a sensor that cannot be read stores NULL")
 
     stop_event = threading.Event()
 
