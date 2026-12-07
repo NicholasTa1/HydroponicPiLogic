@@ -1177,8 +1177,11 @@ transistor or level shifter.
 - BCM **27 is now free**.
 
 One-time Pi setup, which nothing in this repo can do: add `dtoverlay=pwm` to
-`/boot/firmware/config.txt`, reboot, and `pip install -r requirements.txt`. Confirm with
-`pinctrl get 18`, which should report a PWM function rather than `ip`/`op`.
+`/boot/firmware/config.txt`, reboot, and `.venv/bin/pip install -r requirements.txt`.
+Note the venv: Raspberry Pi OS marks the system Python externally managed (PEP 668), so a bare
+`pip install` fails with "environment externally managed", and `--break-system-packages` would
+install somewhere systemd never looks -- the units run `.venv/bin/python`. Confirm the overlay
+with `pinctrl get 18`, which should report a PWM function rather than `ip`/`op`.
 
 ### Two corrections to the plan this came from
 
