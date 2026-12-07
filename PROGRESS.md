@@ -1274,3 +1274,20 @@ against the active-HIGH DFR0457, and the float switch claimed on both BCM 11 and
   pins (toggling, bad mode, zero interval). Not yet run on the Pi.
 - After using it, GPIO 18 is out of PWM mode: reboot before running `main.py` or
   `test_fan.py`.
+
+## 2026-12-07 (`pi/gpio18_toggle.py`: Pi 4 GPIO 18 switch using RPi.GPIO)
+
+- `pi/gpio18.sh` failed on the Pi with `lgpio error: unexpected error`. Likely cause: the
+  pip-installed `lgpio` (which gpiozero picks first) not matching the kernel; not confirmed.
+- The Pi is a **Pi 4**, so added `pi/gpio18_toggle.py`, which uses `RPi.GPIO` directly
+  (`pip install RPi.GPIO`) and avoids lgpio entirely. Modes: `toggle [high_s] [low_s]`
+  (default 5 s each; one number sets both), `hi`, `lo`. Starts high (inverted fans off);
+  Ctrl+C or SIGTERM runs `GPIO.cleanup(18)`.
+- Checked off-Pi against a fake `RPi.GPIO` module: toggle with separate and default times,
+  bad mode, zero time. Not yet run on the Pi.
+- `RPi.GPIO` is deliberately not added to `requirements.txt`: it fails at runtime on a Pi 5
+  (see the note there), and this is a bench-test tool only.
+
+### Open
+- `pi/gpio18.sh` (gpiozero + lgpio) is still broken on the Pi. Either fix it by switching the
+  venv to the system `python3-lgpio`, or delete it in favour of `gpio18_toggle.py`.
