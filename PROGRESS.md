@@ -1232,3 +1232,31 @@ Still unverified, and only a bench test can settle it: what the fans actually do
 
 Unchanged and still blocking anything that moves water: the valve's `RELAY_ACTIVE_HIGH = False`
 against the active-HIGH DFR0457, and the float switch claimed on both BCM 11 and BCM 17.
+
+## 2026-12-07 (fan PWM direction inverted to match the bench test)
+
+- **Bench test result:** with the 12V supply's ground tied to the Pi's ground,
+  `pinctrl set 18 op dh` (GPIO 18 high) **stops** the fans and `pinctrl set 18 op dl` (low)
+  runs them at full speed. That is the opposite of the usual 4-wire convention the previous
+  entry assumed.
+- **Fix:** swapped the duty values in `config.py`: `FAN_ON_DUTY = 0.0` (held low) and
+  `FAN_OFF_DUTY = 100.0` (held high). `control.py` and `main.py` only read these two
+  constants, so the temperature threshold, the 10-minute failsafe and shutdown all follow.
+  Comments in `control.py` and `test_fan.py` updated to match.
+- **Root cause of the earlier "fans flat out at 0" result:** the Pi and 12V grounds were not
+  joined, so the fan's own pull-up held its PWM input high regardless of the pin. Joining
+  them fixed it. `test_fan.py` now lists this first.
+- **Consequence of the inversion:** if the signal is lost (Pi crash, loose blue wire,
+  floating pin), the fan's pull-up holds the line high, which now means **off**. The previous
+  entry's "a fan stuck on cannot cook the crop" no longer holds for that failure; only the
+  software failsafe (fan on after `FAN_STALE_READING_S` with no trusted temperature) still
+  fails toward cooling, and only while `main.py` is running.
+
+### Open
+- Run `python3 test_fan.py` on the Pi to confirm ON runs and OFF stops the fans under PWM
+  (the bench test above used `pinctrl` output mode, not the PWM channel).
+- Check what the fans do after `main.py` stops: `FanController.close()` sets the off duty
+  (high) and then releases the PWM channel, and if the released pin idles low the fans will
+  start. If they do, `close()` should leave the pin held high instead of releasing it.
+- Startup: until the first cycle's update, GPIO 18 is in whatever state the Pi left it, so
+  the fans may run for up to about one sample interval.

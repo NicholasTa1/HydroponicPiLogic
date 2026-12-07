@@ -87,12 +87,12 @@ FAN_OFF_TEMP_F = 75.0
 FAN_PWM_GPIO = 18           # BCM. Taken: 2/3 (I2C), 4 (1-Wire), 10 (valve), 11, 17, 19
 FAN_PWM_FREQ_HZ = 25_000    # mid-band of the datasheet's 10-60 kHz
 
-# Duty cycle in percent for each state. ON is full speed. OFF is nominally 0, but the
-# datasheet does not say whether this fan stops at 0% or idles at a minimum speed, and a
-# 4-wire fan that reads 0% as "no signal" may instead run flat out. Bench-test it with
-# test_fan.py and tune FAN_OFF_DUTY if the fans do not stop.
-FAN_ON_DUTY = 100.0
-FAN_OFF_DUTY = 0.0
+# Duty cycle in percent for each state. INVERTED on this build: bench-tested 2026-12-07 with
+# the Pi and 12V grounds joined, `pinctrl set 18 op dh` (high) stops the fans and `dl` (low)
+# runs them flat out -- the opposite of the usual 4-wire convention. So ON is 0% (held low)
+# and OFF is 100% (held high). Re-run test_fan.py after any change to the fan wiring.
+FAN_ON_DUTY = 0.0
+FAN_OFF_DUTY = 100.0
 
 
 def _pwm_chip_and_channel(gpio: int) -> tuple[int, int]:

@@ -62,9 +62,8 @@ class FanController:
     def close(self) -> None:
         """Park the fans at the off duty and release the channel. Safe to call twice.
 
-        The duty goes down before the channel goes away. Stopping the channel first leaves the
-        pin wherever the kernel drops it, and a floating PWM input is exactly the case where a
-        4-wire fan is free to run flat out.
+        The duty moves to FAN_OFF_DUTY before the channel goes away. Stopping the channel first
+        leaves the pin wherever the kernel drops it rather than in a state we chose.
         """
         device, self._device = self._device, None
         if device is None:

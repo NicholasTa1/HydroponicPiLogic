@@ -3,20 +3,16 @@ trusting the control loop.
 
 Run on the Pi:  python3 test_fan.py [basin_id]
 
-What you should see: the fans spin up to full speed while this says ON. On OFF, note what
-they actually do -- the datasheet does not say whether this fan stops at 0% duty or idles at
-a minimum speed, and either is normal. Set FAN_OFF_DUTY in config.py to whatever gives you
-the behaviour you want.
+What you should see: the fans run at full speed while this says ON and stop while it says
+OFF. These fans are inverted (high stops them, low runs them), so ON is 0% duty and OFF is
+100% -- see FAN_ON_DUTY / FAN_OFF_DUTY in config.py.
 
 If the fans run flat out in BOTH states, the PWM signal is not reaching them. In order of
 likelihood:
-  1. the overlay is not loaded -- `pinctrl get 18` should report a PWM function, not `ip`/`op`
-  2. the blue wire is not on GPIO 18, or the 12V supply's ground is not tied to the Pi's
-  3. this fan treats 0% duty as "no signal" and defaults to full speed, which some 4-wire
-     fans do deliberately. Try FAN_OFF_DUTY = 1.0 and work up; if nothing below full speed
-     stops them, the fans cannot be switched off through PWM alone.
-Case 3 is not a wiring fault and nothing in software can fix it -- it needs a switch in the
-12V line. The first two are.
+  1. the 12V supply's ground is not tied to the Pi's ground -- the cause on 2026-12-07
+  2. the overlay is not loaded -- `pinctrl get 18` should report a PWM function, not `ip`/`op`
+  3. the blue wire is not on GPIO 18 (physical pin 12)
+If ON and OFF are the wrong way round, swap FAN_ON_DUTY and FAN_OFF_DUTY.
 """
 
 from __future__ import annotations
