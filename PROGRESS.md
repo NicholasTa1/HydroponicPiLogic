@@ -1294,3 +1294,25 @@ against the active-HIGH DFR0457, and the float switch claimed on both BCM 11 and
 ### Open
 - `pi/gpio18.sh` (gpiozero + lgpio) is still broken on the Pi. Either fix it by switching the
   venv to the system `python3-lgpio`, or delete it in favour of `gpio18_toggle.py`.
+## 2026-12-07 (read_sensors.py gained the same showcase mode as main.py)
+
+`read_sensors.py` now takes `--showcase` / `--normal` (and the `--fallback` / `--no-fallback`
+aliases), defaulting to normal like everything else. In showcase mode a sensor that raises, or
+is still a stub, prints a fallback value formatted exactly as a working sensor would instead of
+`!! <error>` or `-- not implemented`.
+
+- `_parse_fallback` is imported from `main.py` rather than reimplemented, so the flags cannot
+  drift apart between the two entry points. It already imported `build_sensors` from there.
+- The fallback line takes its unit from `sensor.unit` and only consults the metric spec if the
+  sensor has none, so the substituted line is identical in shape to a real one -- `water_level`
+  prints `1.00 bool` either way.
+- If the fallback itself fails (an unrecognised sensor name, say) the real error is printed
+  after all. A silent gap would be worse than a visible one.
+
+Verified off-Pi with no hardware: normal mode prints eight `!!` lines, showcase mode prints
+eight plausible readings that step between cycles (EC 1.24 then 1.26), and nothing in the
+output distinguishes the two.
+
+**Noted in the module docstring: this makes the tool useless for bring-up in showcase mode.**
+`read_sensors.py` exists to tell you a probe is dead, and showcase mode's whole purpose is to
+hide exactly that. Diagnose hardware in normal mode, which is the default.
