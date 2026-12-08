@@ -1316,3 +1316,20 @@ output distinguishes the two.
 **Noted in the module docstring: this makes the tool useless for bring-up in showcase mode.**
 `read_sensors.py` exists to tell you a probe is dead, and showcase mode's whole purpose is to
 hide exactly that. Diagnose hardware in normal mode, which is the default.
+
+## 2026-12-07 (read_sensors.py samples every 30s)
+
+`INTERVAL_S` 5.0 -> 30.0, matching `main.py`'s `SAMPLE_INTERVAL_S`. Kept as its own constant
+rather than imported from config: this is a bring-up tool, and retuning the control loop's
+cadence should not silently change the readout you are watching by hand.
+
+The sleep now subtracts the time the reads took, so the period really is 30s. It was a plain
+`time.sleep(INTERVAL_S)`, which made the true interval the sum of the sleep and the pass -- and
+a pass is not quick, because the SCD41 blocks waiting on its measurement. Verified with
+`INTERVAL_S` shrunk to 2.0: pass boundaries landed at 0.00, 2.01, 4.01.
+
+Worth knowing at this cadence: EC is still capped at one Edenic fetch per `EDENIC_MIN_POLL_S`
+(60s) with responses cached in between, so roughly every other EC line is a re-print of the
+cached value rather than a fresh poll. That is why `ec` has `"stuck_check": False`. In showcase
+mode the fallback generates a fresh value every pass regardless, so substituted EC moves when a
+real reading would not.

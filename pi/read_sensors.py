@@ -21,7 +21,10 @@ import time
 from config import FALLBACK_CROP, fallback_enabled, set_fallback_enabled
 from main import _parse_fallback, build_sensors
 
-INTERVAL_S = 5.0
+# Matches main.py's SAMPLE_INTERVAL_S, but kept as its own constant rather than imported: this
+# is a bring-up tool, and tuning the control loop's cadence should not silently change the one
+# you watch by hand.
+INTERVAL_S = 30.0
 
 
 def _fallback_line(sensor) -> str:
@@ -45,6 +48,7 @@ def main():
     print(f"[startup] {'showcase mode' if showcase else 'normal mode'}")
     print("first SCD41 reading takes ~6s (it needs one 5s measurement cycle)\n")
     while True:
+        pass_start = time.monotonic()
         for sensor in sensors:
             try:
                 reading = sensor.read()
@@ -69,7 +73,10 @@ def main():
                     pass
             print(line)
         print()
-        time.sleep(INTERVAL_S)
+        # Subtract the time the reads took, so the period really is INTERVAL_S. A pass can run
+        # for seconds -- the SCD41 blocks waiting on its measurement -- and a plain sleep would
+        # make the true interval the sum of the two.
+        time.sleep(max(0.0, INTERVAL_S - (time.monotonic() - pass_start)))
 
 
 if __name__ == "__main__":
