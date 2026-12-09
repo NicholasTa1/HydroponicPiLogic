@@ -1394,3 +1394,18 @@ off-Pi in both modes.
 - Wiring to confirm: SEN0204 OUT through the divider to **physical pin 11** (BCM 17), 5 V on
   pin 2/4, ground shared. The divider is required -- OUT swings to 5 V and the Pi is not 5 V
   tolerant.
+
+## 2026-12-09 (`test_fan.py` switched to RPi.GPIO)
+
+- `test_fan.py` now drives GPIO 18 directly with `RPi.GPIO`, holding it fully high or low, the
+  method that worked on the bench (`gpio18_toggle.py`). It no longer goes through
+  `FanController` and the hardware PWM channel.
+- Levels still come from `config.py`: `FAN_ON_DUTY = 0` holds the pin LOW (fans on) and
+  `FAN_OFF_DUTY = 100` holds it HIGH (fans off), so the test follows any future swap. Usage:
+  `python3 test_fan.py [on_s] [off_s]` (default 5 s each). Starts with the fans off and leaves
+  them off on Ctrl+C or SIGTERM before releasing the pin.
+- Checked off-Pi against a fake `RPi.GPIO` module (separate and default times, invalid time).
+  Not yet run on the Pi.
+- Trade-off: this now checks wiring and on/off direction only. `main.py` still drives the fans
+  through hardware PWM (`dtoverlay=pwm` + `rpi-hardware-pwm`), which nothing on the bench has
+  exercised yet. If the fans work here but not under `main.py`, look at the PWM setup.
