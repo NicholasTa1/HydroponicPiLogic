@@ -56,16 +56,25 @@ STRESS_RISE_LIMIT = 0.10      # flag if yellow/brown fraction rises by 0.10
 EXG_DROP_LIMIT = 0.03         # flag if mean green strength drops by this much
 CAMERA_INTERVAL_SEC = 15
 # ----------------------------------------
-SENSOR_PIN = 11               # BCM GPIO 11 wired to SEN0204 'OUT' (via 3.3V divider)
-VALVE_PIN = 10              # BCM GPIO 19 wired to 24 VAC relay for NITRA valve
-RELAY_ACTIVE_HIGH = False     # False for standard Active-LOW relay boards
+# Kept in step with config.WATER_LEVEL_GPIO_PIN and main.py by hand, because this script is
+# standalone by design and does not import them. BCM 17 is physical pin 11 -- the old value of
+# 11 here was that physical number written into a field that wants the BCM one, which pointed
+# at BCM 11 (physical pin 23), a different wire entirely.
+SENSOR_PIN = 17               # BCM GPIO 17 (physical pin 11), SEN0204 'OUT' via the divider
+VALVE_PIN = 10                # BCM GPIO 10 wired to the DFR0457 MOSFET gate for the NITRA valve
+RELAY_ACTIVE_HIGH = True      # DFR0457 is a MOSFET driven off the gate: active HIGH. False
+                              # would invert it, so logical "off" drives the pin high and OPENS
+                              # the valve -- including on the shutdown path.
 
 SENSOR_DEBOUNCE_SEC = 2.0     # Confirm LOW for 2s to ignore splashes
 OVERFILL_BUFFER_SEC = 5.0     # Extra fill after hitting 1 (set 0.0 for instant stop)
 MAX_REFILL_TIMEOUT_SEC = 45.0 # Hard cutoff if sensor falls off the tank wall
 COOLDOWN_SEC = 300.0          # Minimum 5-minute wait between refills
 
-level_sensor = InputDevice(SENSOR_PIN, pull_up=False)
+# pull_up=None: no internal pull. gpiozero's default pull-down sits in parallel with the
+# external divider's lower leg and drags HIGH toward the Pi's 2.31V threshold, which makes
+# a correctly-sized divider read intermittently. See sensors/master_basin.py.
+level_sensor = InputDevice(SENSOR_PIN, pull_up=None)
 valve_relay = OutputDevice(VALVE_PIN, active_high=RELAY_ACTIVE_HIGH, initial_value=False)
 last_refill_time = 0.0
 

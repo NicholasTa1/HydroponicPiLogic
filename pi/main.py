@@ -87,9 +87,15 @@ EXG_DROP_LIMIT = 0.03         # flag if mean green strength drops by this much
 CAMERA_INTERVAL_SEC = float(os.environ.get("HYDRO_CAMERA_INTERVAL_SEC", "15"))
 REFILL_POLL_SEC = 10.0
 
-SENSOR_PIN = 11               # BCM GPIO 11 wired to SEN0204 'OUT' (via 3.3V divider)
-VALVE_PIN = 10                # BCM GPIO 10 wired to relay/MOSFET for NITRA valve
-RELAY_ACTIVE_HIGH = False     # False for standard Active-LOW relay boards
+# No SENSOR_PIN here. The float switch is one wire on one pin, and config.WATER_LEVEL_GPIO_PIN
+# is where that number lives; this module used to carry its own copy (11) that disagreed with
+# it (17). The refill loop now reads the same WaterLevelSensor instance main() already built,
+# so there is one pin, one gpiozero device and one pull configuration for it.
+VALVE_PIN = 10                # BCM GPIO 10 wired to the DFR0457 MOSFET gate for the NITRA valve
+RELAY_ACTIVE_HIGH = True      # DFR0457 is a MOSFET driven straight off the gate: active HIGH.
+                              # False here would invert it, so logical "off" would drive the pin
+                              # high and OPEN the valve -- including in close_safely(), the
+                              # handler whose whole job is to shut the water off.
 
 SENSOR_DEBOUNCE_SEC = 2.0     # Confirm LOW for 2s to ignore splashes
 OVERFILL_BUFFER_SEC = 5.0     # Extra fill after hitting 1 (set 0.0 for instant stop)
@@ -106,10 +112,17 @@ _fan_error_logged: set[str] = set()
 # =========================================================================================
 
 class ValveRefillController:
-    """Lazy, fault-isolated wrapper around the SEN0204 level input + NITRA valve relay."""
+    """Lazy, fault-isolated wrapper around the NITRA valve output.
 
-    def __init__(self) -> None:
-        self.level_sensor: Any | None = None
+    The level reading comes from the shared WaterLevelSensor rather than a second gpiozero
+    device of our own. Two devices on one pin is a GPIOPinInUse error in this process, and
+    the two were configured differently anyway: this class used pull_up=False (internal
+    pull-down ON), which sensors/master_basin.py documents as dragging the divider's HIGH
+    level toward the Pi's threshold and making it read intermittently.
+    """
+
+    def __init__(self, level_sensor: Any | None = None) -> None:
+        self.level_sensor = level_sensor
         self.valve_relay: Any | None = None
         self.last_refill_time: float = 0.0
         self._init_attempted: bool = False
@@ -121,17 +134,17 @@ class ValveRefillController:
         self._init_attempted = True
 
         try:
-            from gpiozero import InputDevice, OutputDevice
+            from gpiozero import OutputDevice
 
             pin_kwargs: dict[str, Any] = {}
             if os.name == "nt":
-                # Scope MockFactory strictly to these two devices on Windows so WaterLevelSensor
-                # in sensors/master_basin.py is not silently bound to a 0-valued mock pin.
+                # Scope MockFactory strictly to the valve output on Windows so
+                # WaterLevelSensor in sensors/master_basin.py is not silently bound to a
+                # 0-valued mock pin.
                 from gpiozero.pins.mock import MockFactory
 
                 pin_kwargs["pin_factory"] = MockFactory()
 
-            self.level_sensor = InputDevice(SENSOR_PIN, pull_up=False, **pin_kwargs)
             self.valve_relay = OutputDevice(
                 VALVE_PIN,
                 active_high=RELAY_ACTIVE_HIGH,
@@ -139,24 +152,23 @@ class ValveRefillController:
                 **pin_kwargs,
             )
             self._available = True
-
-            if os.name == "nt" and hasattr(self.level_sensor, "pin"):
-                def _simulate_water_rising() -> None:
-                    time.sleep(5.0)
-                    try:
-                        print("[simulator] Driving virtual SEN0204 pin to 1 (HIGH - Water Detected!)")
-                        self.level_sensor.pin.drive_high()
-                    except Exception:
-                        pass
-
-                self.level_sensor.pin.drive_low()
-                threading.Thread(target=_simulate_water_rising, daemon=True).start()
-
+            # The Windows "water rising" simulator that used to live here drove this class's
+            # own mock level pin. That device is gone -- the level reading is the shared
+            # WaterLevelSensor now, and faking it belongs with that sensor, not here.
             return True
         except Exception as exc:
             print(f"[valve] GPIO refill control unavailable ({exc}); sensor logging continues")
             self._available = False
             return False
+
+    def _water_present(self) -> bool:
+        """True when the float switch reads HIGH. Raises if the sensor cannot be read.
+
+        Deliberately not swallowing the error: the caller treats an unreadable level as "do
+        not open the valve", which is the safe direction. Returning False here would mean
+        "water is low" and open it.
+        """
+        return self.level_sensor.read().value >= 0.5
 
     def check_and_refill_water(self, stop_event: threading.Event | None = None) -> tuple[bool, float]:
         """Checks SEN0204 sensor; opens NITRA valve when 0 (LOW) and stops when 1 (HIGH)."""
@@ -167,7 +179,7 @@ class ValveRefillController:
             for _ in range(4):
                 if stop_event is not None and stop_event.is_set():
                     return False, 0.0
-                if self.level_sensor.is_active:  # 1 (HIGH) = water present
+                if self._water_present():  # 1 (HIGH) = water present
                     return False, 0.0
                 time.sleep(SENSOR_DEBOUNCE_SEC / 4.0)
         except Exception as exc:
@@ -182,7 +194,7 @@ class ValveRefillController:
             print(f"[{datetime.now().strftime('%H:%M:%S')}] Water LOW (0). Opening NITRA valve...")
             self.valve_relay.on()
 
-            while not self.level_sensor.is_active:
+            while not self._water_present():
                 if stop_event is not None and stop_event.is_set():
                     print("[valve] Shutdown requested during refill! Stopping valve immediately.")
                     break
@@ -415,9 +427,9 @@ def run_camera_capture(stop_event: threading.Event | None = None) -> dict[str, A
 class CameraAndValveWorker:
     """Runs camera CV captures and water-refill checks in a background daemon thread."""
 
-    def __init__(self, stop_event: threading.Event) -> None:
+    def __init__(self, stop_event: threading.Event, level_sensor: Any | None = None) -> None:
         self.stop_event = stop_event
-        self.valve = ValveRefillController()
+        self.valve = ValveRefillController(level_sensor=level_sensor)
         self.initial_capture_done = threading.Event()
         self._lock = threading.Lock()
         self._latest_cv_fields: dict[str, Any] | None = None
@@ -689,7 +701,13 @@ def main(max_cycles: int | None = None):
     fan_controllers = {basin_id: FanController(basin_id) for basin_id in BASIN_IDS}
     validity = ValidityTracker()
 
-    camera_worker = CameraAndValveWorker(stop_event)
+    # Hand the refill loop the same WaterLevelSensor the read cycle uses, so there is one
+    # gpiozero device on that pin. If it failed to construct (no gpiozero, no Pi), the refill
+    # loop gets None and declines to open the valve, which is the safe direction.
+    level_sensor = next((s for s in master_sensors if s.name == "water_level"), None)
+    if level_sensor is None:
+        print("[valve] no water-level sensor; refill loop disabled")
+    camera_worker = CameraAndValveWorker(stop_event, level_sensor=level_sensor)
     camera_worker.start()
 
     # None rather than "now", so the first cycle's readings sync immediately instead of

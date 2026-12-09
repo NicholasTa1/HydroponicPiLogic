@@ -1333,3 +1333,64 @@ Worth knowing at this cadence: EC is still capped at one Edenic fetch per `EDENI
 cached value rather than a fresh poll. That is why `ec` has `"stuck_check": False`. In showcase
 mode the fallback generates a fresh value every pass regardless, so substituted EC moves when a
 real reading would not.
+
+## 2026-12-09 (one pin for the float switch, and the valve polarity corrected)
+
+Three faults in the refill path, all in the one subsystem that moves water.
+
+**1. The float switch had two pin numbers in one process.** `config.WATER_LEVEL_GPIO_PIN = 17`
+fed `WaterLevelSensor`; `main.py` and `camera.py` each carried their own `SENSOR_PIN = 11`.
+BCM 17 *is* physical pin 11, so the 11 was almost certainly that physical number written into
+a field that wants the BCM one -- pointing at BCM 11, physical pin 23, a different wire (and
+SPI0 SCLK). With `pull_up=False` an unconnected input rests LOW, the refill loop reads LOW as
+"water is low", and it would open the valve for up to 45 s every cycle, forever.
+
+**2. The valve polarity was inverted.** `RELAY_ACTIVE_HIGH = False` assumes an active-LOW relay
+board, but the DFR0457 is a MOSFET driven straight off the gate: active HIGH. gpiozero inverts,
+so logical "off" drove the pin HIGH and **opened** the valve -- at construction
+(`initial_value=False`), and again in `close_safely()`, the handler whose entire job is to shut
+the water off on SIGINT/SIGTERM. Now `True` in both files. `pi/Command.txt`, the manual test a
+teammate committed, already used `active_high=True`; the service disagreed with it.
+
+**3. The two level inputs were configured differently.** `ValveRefillController` used
+`pull_up=False` (internal pull-down ON). `sensors/master_basin.py` documents exactly why that
+is wrong for this sensor: the internal pull-down sits in parallel with the external divider's
+lower leg and drags HIGH toward the Pi's 2.31 V threshold, making a correctly-sized divider
+read intermittently. It wanted `pull_up=None`.
+
+Fix: `ValveRefillController` no longer owns a level input. `main()` finds the
+`WaterLevelSensor` it already built and passes it in, so there is one pin, one gpiozero device
+and one pull configuration. Simply setting `SENSOR_PIN = 17` would have traded a wrong pin for
+a `GPIOPinInUse` crash, since both devices live in this process now.
+
+- New `_water_present()` reads the shared sensor. It deliberately does not swallow errors: the
+  caller treats an unreadable level as "do not open the valve". Returning False on error would
+  mean "water is low" and open it.
+- A missing sensor (no gpiozero, not on a Pi) leaves the refill loop disabled rather than
+  running blind, with a line saying so at startup.
+- `camera.py` is standalone by design and does not import config, so its copies were corrected
+  by hand to 17 / active-HIGH / `pull_up=None`. Its `VALVE_PIN` comment still said "GPIO 19"
+  while the value was 10; corrected.
+- Dropped the Windows "water rising" mock simulator, which drove this class's own mock level
+  pin. That device is gone, and faking the level belongs with the sensor that owns it.
+
+### Verified off-Pi, against a fake gpiozero that tracks the physical pin level
+
+| case | result |
+|---|---|
+| tank reads HIGH (full) | valve never opened |
+| tank LOW then fills | opened (pin HIGH), closed on detect (pin LOW) |
+| sensor read raises | **not** opened, fault logged |
+| no sensor at all | **not** opened |
+
+The valve output builds as `active_high=True, initial_value=False`, so the pin now starts LOW
+-- valve shut. Under the old setting that same construction started it HIGH. `main.py` runs
+off-Pi in both modes.
+
+### Open
+- None of this is confirmed on hardware. Before trusting it, check with `pi/Command.txt` or a
+  meter that the pin drives the valve in the direction this now assumes, with the reservoir
+  isolated.
+- Wiring to confirm: SEN0204 OUT through the divider to **physical pin 11** (BCM 17), 5 V on
+  pin 2/4, ground shared. The divider is required -- OUT swings to 5 V and the Pi is not 5 V
+  tolerant.
