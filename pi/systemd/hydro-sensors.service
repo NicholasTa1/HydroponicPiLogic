@@ -15,11 +15,11 @@ Conflicts=hydro-showcase.service
 
 [Service]
 Type=simple
-User=pi
+User=homegrow
 # Required: DB_PATH is relative, so without this the service would create its own empty
 # hydro.db somewhere else rather than using the real one.
-WorkingDirectory=/home/pi/HydroponicPiLogic/pi
-ExecStart=/home/pi/HydroponicPiLogic/pi/.venv/bin/python main.py
+WorkingDirectory=/home/homegrow/HydroponicPiLogic/pi
+ExecStart=/home/homegrow/HydroponicPiLogic/pi/.venv/bin/python main.py
 Restart=always
 RestartSec=5
 
