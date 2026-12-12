@@ -13,6 +13,10 @@ Runs as a single executable (`python3 main.py` or via `hydro-sensors.service`):
   segmentation (`captures/*_raw.jpg`, `captures/*_overlay.jpg`, `captures/plant_log.csv`).
   Isolated in its own thread so camera warmup or a 45s refill cycle never delays or blocks
   sensor logging and fallback database writes.
+- Bluetooth thread (`BleWorker`, server code in `ble_server.py`): advertises the BLE history
+  service so the phone app can fetch recent readings without Wi-Fi. Read-only, retried on
+  failure, and disabled with `--no-ble` or `HYDRO_BLE=0` (then run `ble_server.py` on its
+  own if wanted, never both).
 """
 
 from __future__ import annotations
@@ -485,6 +489,72 @@ class CameraAndValveWorker:
 
 
 # =========================================================================================
+# Bluetooth (BLE) history server (from ble_server.py)
+# =========================================================================================
+
+BLE_RETRY_SEC = 60.0          # wait before restarting BLE after a failure (e.g. BlueZ not up yet)
+
+
+class BleWorker:
+    """Runs the BLE history server on its own thread, with its own asyncio event loop.
+
+    Isolated the same way the camera/valve worker is: BLE only reads hydro.db (through its own
+    read-only connection) and never touches GPIO, so nothing here can delay or stop a sensor
+    cycle. Any failure is logged and retried after BLE_RETRY_SEC, which also covers BlueZ
+    still starting when the Pi boots. A missing `bless` package disables BLE for this run.
+    """
+
+    def __init__(self, stop_event: threading.Event) -> None:
+        self.stop_event = stop_event
+        self._thread = threading.Thread(target=self._run, name="ble-server", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def shutdown(self) -> None:
+        self.stop_event.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=5.0)
+
+    @staticmethod
+    def _configure_logging() -> None:
+        import logging
+
+        log = logging.getLogger("ble")
+        if not log.handlers:
+            handler = logging.StreamHandler(sys.stdout)
+            handler.setFormatter(logging.Formatter("[ble] %(message)s"))
+            log.addHandler(handler)
+            log.setLevel(logging.INFO)
+            log.propagate = False  # keep BLE logging off the root logger
+
+    def _run(self) -> None:
+        import asyncio
+
+        try:
+            import bless  # noqa: F401  (only checking it is installed)
+            import ble_server
+        except ImportError as exc:
+            print(f"[ble] Bluetooth disabled: {exc} (pip install bless)")
+            return
+
+        self._configure_logging()
+        while not self.stop_event.is_set():
+            try:
+                asyncio.run(ble_server.serve(self.stop_event))
+            except Exception as exc:
+                print(f"[ble] server stopped with an error: {exc}; retrying in {BLE_RETRY_SEC:.0f}s")
+                self.stop_event.wait(BLE_RETRY_SEC)
+
+
+def _ble_enabled(argv: list[str]) -> bool:
+    """On unless `--no-ble` is passed or HYDRO_BLE=0 is set."""
+    if "--no-ble" in argv:
+        return False
+    return os.environ.get("HYDRO_BLE", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+# =========================================================================================
 # Core Sensor, Validity, Fallback Data, Fan Control & Database Sync Loop
 # =========================================================================================
 
@@ -710,6 +780,13 @@ def main(max_cycles: int | None = None):
     camera_worker = CameraAndValveWorker(stop_event, level_sensor=level_sensor)
     camera_worker.start()
 
+    ble_worker: BleWorker | None = None
+    if _ble_enabled(sys.argv[1:]):
+        ble_worker = BleWorker(stop_event)
+        ble_worker.start()
+    else:
+        print("[ble] Bluetooth disabled (--no-ble or HYDRO_BLE=0)")
+
     # None rather than "now", so the first cycle's readings sync immediately instead of
     # sitting locally for SYNC_INTERVAL_S.
     last_sync: float | None = None
@@ -747,6 +824,8 @@ def main(max_cycles: int | None = None):
     finally:
         print("[shutdown] Ensuring NITRA valve and fan outputs are closed...")
         camera_worker.shutdown()
+        if ble_worker is not None:
+            ble_worker.shutdown()
         for controller in fan_controllers.values():
             try:
                 if controller._device is not None:

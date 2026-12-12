@@ -1409,3 +1409,32 @@ off-Pi in both modes.
 - Trade-off: this now checks wiring and on/off direction only. `main.py` still drives the fans
   through hardware PWM (`dtoverlay=pwm` + `rpi-hardware-pwm`), which nothing on the bench has
   exercised yet. If the fans work here but not under `main.py`, look at the PWM setup.
+
+## 2026-12-12 (BLE server runs inside `main.py`)
+
+- **`main.py` now runs the Bluetooth history server** on its own thread (`BleWorker`), with
+  its own asyncio loop, so one service (`hydro-sensors`, or `hydro-showcase`) does sensors,
+  fans, camera, valve, sync and BLE. Previously BLE was a separate process
+  (`hydro-ble.service`).
+- **Isolation kept where it matters:** BLE only reads `hydro.db` through its own read-only
+  connection and never touches GPIO. Any BLE/BlueZ exception is logged and retried after
+  `BLE_RETRY_SEC` (60 s), which also covers BlueZ not being up yet at boot. If `bless` is not
+  installed, BLE is disabled for that run and everything else continues.
+- **Turning it off:** `python3 main.py --no-ble` or `HYDRO_BLE=0`. `ble_server.py` still runs
+  on its own (`python3 ble_server.py` / `hydro-ble.service`) for that case. **Never run both**:
+  two servers would advertise the same name and service. `hydro-ble.service` now says so;
+  if it was enabled on the Pi: `sudo systemctl disable --now hydro-ble`.
+- `ble_server.py`: added `HydroBLEServer.stop()` and `serve(stop_event)` so `main.py` can
+  stop it cleanly; moved `logging.basicConfig` to the standalone entry point so importing it
+  no longer switches on INFO logging for every library (supabase/httpx would have logged each
+  HTTP request).
+- `hydro-sensors.service` and `hydro-showcase.service`: `After=` and `Wants=bluetooth.target`
+  (Wants, not Requires, so sensors still start without Bluetooth).
+- **What the separate process gave that a thread does not:** a hard crash inside the BlueZ /
+  D-Bus stack (not a Python exception) would now take `main.py` down with it, and
+  `hydro-ble.service`'s `CPUQuota=25%` / `MemoryMax=100M` limits no longer apply. systemd's
+  `Restart=always` brings `main.py` back within 5 s if that ever happens.
+- Checked off-Pi: `BleWorker` with `bless` missing (disables cleanly), with a server that fails
+  once (logged, retried, then advertised) and clean shutdown; `--no-ble` / `HYDRO_BLE=0`;
+  importing `ble_server` leaves the root logger untouched; one full `main.py --cycles 1` run.
+  **Not yet run on the Pi** against real BlueZ and the phone app.

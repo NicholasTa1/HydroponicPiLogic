@@ -12,7 +12,10 @@
 
 [Unit]
 Description=Hydroponic controller (SHOWCASE: fabricates missing sensor readings)
-After=network.target
+After=network.target bluetooth.target
+# main.py runs the BLE server on its own thread. Wants (not Requires): start after BlueZ when it
+# is there, but still log sensors if Bluetooth is missing or broken; BleWorker retries.
+Wants=bluetooth.target
 # Both units drive the same GPIO pins, camera and hydro.db, so they must never overlap.
 Conflicts=hydro-sensors.service
 

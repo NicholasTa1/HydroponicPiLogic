@@ -1,7 +1,10 @@
 """BLE GATT peripheral serving recent readings to the phone when Wi-Fi is unavailable.
 
-Runs as its own process (hydro-ble.service), separate from the control loop. They share only
-the SQLite file, never imports, so a BLE crash cannot stop sensor logging and vice versa.
+Normally runs inside main.py, on its own thread with its own asyncio loop (see BleWorker in
+main.py), which catches and retries any failure here so a BLE or BlueZ problem cannot stop
+sensor logging. It can still run on its own, e.g. with `main.py --no-ble`:
+python3 ble_server.py (or hydro-ble.service). Never run both at once: two servers would
+advertise the same name and service.
 
 Read-only and history-only: there is no write path and no command path. The phone cannot
 influence the control loop through this, which keeps spec §9's "BLE is explicitly not a
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 
 import ble_protocol as bp
 import db
@@ -26,7 +30,9 @@ from config import (
     DEVICE_NAME,
 )
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+# No logging.basicConfig here: this module is imported by main.py, and configuring the root
+# logger on import would switch on INFO logging for every library (supabase/httpx would log
+# each HTTP request). The standalone entry point below configures logging for itself.
 log = logging.getLogger("ble")
 
 
@@ -83,6 +89,13 @@ class HydroBLEServer:
         await self._server.start()
         log.info("advertising as %s, service %s", name, BLE_SERVICE_UUID)
 
+    async def stop(self):
+        """Stop advertising and unregister the GATT service. Safe to call twice."""
+        server, self._server = self._server, None
+        if server is not None:
+            await server.stop()
+            log.info("stopped advertising")
+
     def _on_read(self, characteristic, **kwargs) -> bytes:
         """Reads just return the last value written to the characteristic.
 
@@ -118,6 +131,8 @@ class HydroBLEServer:
         asyncio.run_coroutine_threadsafe(self._serve(min(wanted, BLE_MAX_ROWS)), self._loop)
 
     def _notify(self, message: str):
+        if self._server is None:
+            return  # stopped mid-transfer
         self._server.get_characteristic(BLE_DATA_UUID).value = message.encode()
         self._server.update_value(BLE_SERVICE_UUID, BLE_DATA_UUID)
 
@@ -146,14 +161,20 @@ class HydroBLEServer:
             self._busy = False
 
 
-async def main():
+async def serve(stop_event: threading.Event | None = None) -> None:
+    """Advertise until stop_event is set (forever if None), then shut the server down."""
     server = HydroBLEServer()
-    await server.start()
-    await asyncio.Event().wait()   # advertise until the service is stopped
+    try:
+        await server.start()
+        while stop_event is None or not stop_event.is_set():
+            await asyncio.sleep(0.5)
+    finally:
+        await server.stop()
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
-        asyncio.run(main())
+        asyncio.run(serve())
     except KeyboardInterrupt:
         pass
