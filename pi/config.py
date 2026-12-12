@@ -383,7 +383,7 @@ SYSTEM_NAME = os.environ.get("HYDRO_SYSTEM_NAME") or DEVICE_NAME
 # signed-in user only the rows tagged with their username, so untagged rows never appear. There
 # are no real accounts yet: every row is tagged with this test user until the app moves to
 # Supabase Auth. Override with SUPABASE_USERNAME in .env.
-SUPABASE_USERNAME = os.environ.get("SUPABASE_USERNAME", "admin")
+SUPABASE_USERNAME = os.environ.get("SUPABASE_USERNAME", "pokemon67")
 
 # Every column a local cycle row becomes remotely. Supabase sync and the BLE server both send
 # exactly these, built by remote_record() below, so the two paths cannot drift apart.
