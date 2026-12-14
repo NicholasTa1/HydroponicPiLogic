@@ -9,9 +9,6 @@ After=network.target bluetooth.target
 # main.py runs the BLE server on its own thread. Wants (not Requires): start after BlueZ when it
 # is there, but still log sensors if Bluetooth is missing or broken; BleWorker retries.
 Wants=bluetooth.target
-# hydro-showcase.service is the same loop with fabricated fallback readings. Both drive
-# the same GPIO pins, camera and hydro.db, so starting either one stops the other.
-Conflicts=hydro-showcase.service
 
 [Service]
 Type=simple

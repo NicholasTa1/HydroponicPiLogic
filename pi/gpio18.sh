@@ -20,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="$SCRIPT_DIR/.venv"
 
 # main.py drives this pin for the fans, so a running service would fight the script.
-for service in hydro-sensors hydro-showcase; do
+for service in hydro-sensors; do
     if systemctl is-active --quiet "$service" 2>/dev/null; then
         echo "The $service service is running and controls GPIO $PIN. Stop it first:"
         echo "  sudo systemctl stop $service"

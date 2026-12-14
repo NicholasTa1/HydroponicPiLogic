@@ -36,9 +36,8 @@ def get_client() -> Any:
 def _row_to_record(row: sqlite3.Row) -> dict | None:
     """One local cycle row becomes one remote row, keyed by the remote column names.
 
-    Values that failed their validity checks are already NULL locally (or filled by
-    fallback_data when fallback is enabled), so known-bad hardware numbers
-    never reach the dashboard. Returns None when the row has nothing to send.
+    Values that failed their validity checks are already NULL locally, so known-bad hardware
+    numbers never reach the dashboard. Returns None when the row has nothing to send.
     """
     record = remote_record(row)  # the same record BLE sends (see config.remote_record)
     if all(record[remote] is None for remote in REMOTE_COLUMNS.values()):

@@ -1,18 +1,18 @@
-"""Unified hydroponic Pi controller: sensors, fallback data, fan control, camera CV, valve refill, SQLite & Supabase sync.
+"""Unified hydroponic Pi controller: sensors, fan control, camera CV, valve refill, SQLite & Supabase sync.
 
 Runs as a single executable (`python3 main.py` or via `hydro-sensors.service`):
 - Every 30s (`SAMPLE_INTERVAL_S`): reads all 8 sensors (`ph`, `ec`, `water_level`, `temperature`,
   `water_temp`, `humidity`, `co2`, `light`), validates against spec §4, updates `FanController`
-  on raw trusted temperature, substitutes realistic leafy-green fallback values (`fallback_data.py`)
-  for any sensor that errors/returns None/fails validity when fallback is enabled (--fallback),
-  writes the complete cycle row to local SQLite (`hydro.db`), and syncs pending rows (along with
-  the latest camera CV metrics when available) to Supabase (`sensor_readings`).
+  on trusted temperature, writes the cycle row to local SQLite (`hydro.db`) with NULL for any
+  sensor that errors or fails validity (the reason goes in the `faults` table), and syncs
+  pending rows (along with the latest camera CV metrics when available) to Supabase
+  (`sensor_readings`).
 - Background worker thread (merged from `camera.py`): monitors the SEN0204 water-level pin and
   drives the NITRA refill solenoid valve with debounce/cooldown/45s hard safety cutoff, and
   periodically captures & analyzes plant canopy frames via OpenCV Excess Green + HSV stress
   segmentation (`captures/*_raw.jpg`, `captures/*_overlay.jpg`, `captures/plant_log.csv`).
   Isolated in its own thread so camera warmup or a 45s refill cycle never delays or blocks
-  sensor logging and fallback database writes.
+  sensor logging and database writes.
 - Bluetooth thread (`BleWorker`, server code in `ble_server.py`): advertises the BLE history
   service so the phone app can fetch recent readings without Wi-Fi. Read-only, retried on
   failure, and disabled with `--no-ble` or `HYDRO_BLE=0` (then run `ble_server.py` on its
@@ -45,17 +45,12 @@ from config import (
     BASIN_IDS,
     DEVICE_ID_SOURCE,
     DEVICE_NAME,
-    FALLBACK_CROP,
-    fallback_enabled,
-    set_fallback_enabled,
-    MASTER_BASIN,
     SAMPLE_INTERVAL_S,
     SYNC_BATCH_LIMIT,
     SYNC_INTERVAL_S,
     SYSTEM_NAME,
 )
 from control import FanController
-from fallback_data import fill_missing_metrics
 from sensors.environment import (
     CO2Sensor,
     HumiditySensor,
@@ -555,7 +550,7 @@ def _ble_enabled(argv: list[str]) -> bool:
 
 
 # =========================================================================================
-# Core Sensor, Validity, Fallback Data, Fan Control & Database Sync Loop
+# Core Sensor, Validity, Fan Control & Database Sync Loop
 # =========================================================================================
 
 def build_sensors():
@@ -592,21 +587,14 @@ def _read_trusted(conn, validity, sensor) -> float | None:
     Untrusted readings are not discarded: the raw value and the reason go into the faults
     table, because they are the record of a fault (spec §7). They simply must not drive
     anything or reach the synced dataset.
-
-    In showcase mode the fault is recorded but not printed. On stdout a "[sensor error] co2"
-    line followed by a co2 value in the "[db] stored" summary would give the substitution
-    away, which is the one thing showcase mode is not supposed to show. Normal mode keeps
-    every diagnostic, because that is the mode you debug hardware in.
     """
     ts = time.time()
-    announce = not fallback_enabled()
     try:
         reading = sensor.read()
     except NotImplementedError:
         return None  # hardware not wired up yet; not a fault
     except Exception as exc:
-        if announce:
-            print(f"[sensor error] {sensor.name} ({sensor.basin_id}): {exc}")
+        print(f"[sensor error] {sensor.name} ({sensor.basin_id}): {exc}")
         _safe_insert_fault(conn, sensor.basin_id, sensor.name, None, f"read error: {exc}", ts=ts)
         return None
 
@@ -618,16 +606,14 @@ def _read_trusted(conn, validity, sensor) -> float | None:
         or not math.isfinite(float(reading.value))
     ):
         bad_val = None if reading is None or isinstance(reading.value, bool) else reading.value
-        if announce:
-            print(f"[invalid] {sensor.name} ({sensor.basin_id}): null or non-finite reading ({bad_val})")
+        print(f"[invalid] {sensor.name} ({sensor.basin_id}): null or non-finite reading ({bad_val})")
         _safe_insert_fault(conn, sensor.basin_id, sensor.name, None, "null or non-finite reading", ts=ts)
         return None
 
     numeric_value = float(reading.value)
     reason = validity.check(reading.basin_id, reading.sensor, numeric_value, ts)
     if reason:
-        if announce:
-            print(f"[invalid] {reading.sensor} ({reading.basin_id}): {reason}")
+        print(f"[invalid] {reading.sensor} ({reading.basin_id}): {reason}")
         _safe_insert_fault(conn, reading.basin_id, reading.sensor, numeric_value, reason, ts=ts)
         return None
     return numeric_value
@@ -649,23 +635,14 @@ def read_all(conn, master_sensors, per_basin_sensors, fan_controllers, validity)
     """Read every sensor once and store one row per grow basin for this cycle.
 
     The master basin feeds every grow basin, so its values (pH, EC, water level) are read once
-    and written into each basin's row. When fallback is enabled, any metric whose
-    sensor returned None/error/invalid is filled for that metric alone from fallback_data.py
-    after hardware control updates run, guaranteeing non-null readings in the database.
+    and written into each basin's row. A sensor that errors or fails validity is stored as
+    NULL for that cycle.
     """
     cycle_ts = time.time()  # one timestamp for the whole cycle's row
 
     master_values: dict[str, float | None] = {m: None for m in _MASTER_METRIC_NAMES}
     for sensor in master_sensors:
         master_values[sensor.name] = _read_trusted(conn, validity, sensor)
-
-    if fallback_enabled():
-        master_values, _ = fill_missing_metrics(
-            master_values,
-            basin_id=MASTER_BASIN,
-            crop=FALLBACK_CROP,
-            metrics=_MASTER_METRIC_NAMES,
-        )
 
     for basin_id in BASIN_IDS:
         sensors = per_basin_sensors.get(basin_id, [])
@@ -677,13 +654,6 @@ def read_all(conn, master_sensors, per_basin_sensors, fan_controllers, validity)
         # rather than filtered out here, so the controller can tell a one-off glitch (hold
         # the fan where it is) from a sensor that has died (fail toward cooling).
         _update_fan_safely(fan_controllers, basin_id, values.get("temperature"))
-
-        if fallback_enabled():
-            values, _ = fill_missing_metrics(
-                values,
-                basin_id=basin_id,
-                crop=FALLBACK_CROP,
-            )
 
         db.insert_cycle(conn, basin_id, values, ts=cycle_ts)
         summary = ", ".join(
@@ -720,37 +690,14 @@ def _parse_max_cycles(argv: list[str]) -> int | None:
     return None
 
 
-def _parse_fallback(argv: list[str]) -> bool | None:
-    """`--showcase` / `--normal`; None = leave the env default alone.
-
-    `--fallback` / `--no-fallback` are accepted as aliases. The last flag on the line wins, so
-    a shell alias or a unit file carrying one can still be overridden from the command line.
-    """
-    choice: bool | None = None
-    for arg in argv:
-        if arg in ("--showcase", "--fallback"):
-            choice = True
-        elif arg in ("--normal", "--no-fallback"):
-            choice = False
-    return choice
-
-
 def main(max_cycles: int | None = None):
     if max_cycles is None:
         max_cycles = _parse_max_cycles(sys.argv[1:])
-
-    override = _parse_fallback(sys.argv[1:])
-    if override is not None:
-        set_fallback_enabled(override)
 
     print("Starting Unified Hydroponics Controller (Press Ctrl+C to stop)...")
     print(
         f"[startup] system_name={SYSTEM_NAME} (device {DEVICE_NAME}, id from {DEVICE_ID_SOURCE})"
     )
-    # Mode is named and nothing more: no terminal output anywhere distinguishes a substituted
-    # metric from a measured one. The durable record is the SQLite `faults` table, which
-    # _read_trusted() still writes for every hardware error and failed validity check.
-    print(f"[startup] {'showcase mode' if fallback_enabled() else 'normal mode'}")
 
     stop_event = threading.Event()
 

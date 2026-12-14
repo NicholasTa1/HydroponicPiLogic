@@ -1,6 +1,6 @@
 # BLE peripheral serving recent readings when Wi-Fi is unavailable, as its own process.
 #
-# NOT NEEDED NORMALLY: main.py (hydro-sensors / hydro-showcase) now runs this same server on a
+# NOT NEEDED NORMALLY: main.py (hydro-sensors) now runs this same server on a
 # thread. Only use this unit if main.py is started with --no-ble (or HYDRO_BLE=0). Running it
 # alongside a BLE-enabled main.py would put two servers on the same name and service. If it
 # was enabled before:  sudo systemctl disable --now hydro-ble

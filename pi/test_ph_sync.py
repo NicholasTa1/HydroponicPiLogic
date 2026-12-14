@@ -1,4 +1,4 @@
-"""Manual smoke test: dummy pH reading -> local SQLite -> Supabase, in one shot.
+"""Manual smoke test: one real pH reading -> local SQLite -> Supabase, in one shot.
 
 Run with: python3 test_ph_sync.py
 Requires SUPABASE_URL/SUPABASE_KEY set (.env or environment) and supabase_schema.sql applied.

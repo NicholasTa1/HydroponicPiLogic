@@ -178,8 +178,8 @@ These cost real time and will bite the app side too:
 
 ## Verification
 
-1. **Baseline, no app code** (on the Pi): seed dummy readings, then `GET 10` from nRF Connect —
-   expect 12 messages. Already passing.
+1. **Baseline, no app code** (on the Pi): let `main.py` store at least 10 cycles (5 minutes),
+   then `GET 10` from nRF Connect — expect 12 messages.
 2. **Build:** type-check clean; the dev build installs on a *physical* phone. The Android
    emulator has no Bluetooth.
 3. **Happy path:** phone Wi-Fi off, wait for the Supabase fetch to fail, confirm the offline

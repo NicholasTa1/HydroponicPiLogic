@@ -1438,3 +1438,30 @@ off-Pi in both modes.
   once (logged, retried, then advertised) and clean shutdown; `--no-ble` / `HYDRO_BLE=0`;
   importing `ble_server` leaves the root logger untouched; one full `main.py --cycles 1` run.
   **Not yet run on the Pi** against real BlueZ and the phone app.
+
+## 2026-12-14 (dummy data and showcase mode removed)
+
+- **Deleted** `pi/fallback_data.py` (fabricated per-metric readings), `pi/seed_dummy_data.py`
+  (inserted fake cycles for BLE testing) and `pi/systemd/hydro-showcase.service`.
+- **Removed showcase mode everywhere:** `--showcase` / `--fallback` / `--normal` flags,
+  `HYDRO_FALLBACK_ON_MISSING` / `HYDRO_FALLBACK_CROP`, `fallback_enabled()` /
+  `set_fallback_enabled()` / `FALLBACK_CROP` in `config.py`, the fill-in step in `read_all()`,
+  the sync-time substitution in `config.remote_record()`, and the suppressed error printing in
+  `_read_trusted()`. A sensor that errors or fails validity is now always stored as NULL with
+  its reason in `faults`, and its error is always printed.
+- `read_sensors.py` now always shows each sensor's real reading or error.
+- Smaller references updated: `hydro-sensors.service` (no `Conflicts=`), `hydro-ble.service`
+  comment, `gpio18.sh` service check, `.env.example`, `camera.py` docstring, `test_ph_sync.py`
+  docstring, and `docs/ble-app-plan.md` (BLE baseline now uses real stored cycles).
+- Earlier PROGRESS entries describing showcase mode are left as history.
+- Checked off-Pi: no remaining references outside this file; every `.py` compiles and
+  `gpio18.sh` passes `bash -n`; one `main.py --cycles 1` run stored NULLs with errors printed;
+  `remote_record()` leaves missing values NULL and an all-NULL row is not sent.
+- **On the Pi, if showcase was ever installed:**
+  `sudo systemctl disable --now hydro-showcase`, then
+  `sudo rm /etc/systemd/system/hydro-showcase.service && sudo systemctl daemon-reload`.
+  Any `HYDRO_FALLBACK_*` lines in `pi/.env` are now ignored and can be deleted. Old seeded rows
+  (basin `dummy`) in the Pi's `hydro.db`, if any:
+  `sqlite3 hydro.db "DELETE FROM readings WHERE basin_id = 'dummy';"`.
+- Noted while testing: `config.DB_PATH` is now absolute (`pi/hydro.db`), so any off-Pi run of
+  `main.py` writes to the repo's `pi/hydro.db` (gitignored) regardless of the working directory.
